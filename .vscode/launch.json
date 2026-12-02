@@ -1,0 +1,27 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "type": "lldb",
+            "request": "launch",
+            "name": "Debug example 'debug'",
+            "cargo": {
+                "args": ["build", "--manifest-path", "rust/Cargo.toml", "--example", "debug"],
+                "filter": { "name": "debug", "kind": "example" }
+            },
+            "args": [],
+            "cwd": "${workspaceFolder}/rust"
+        },
+        {
+            "type": "lldb",
+            "request": "launch",
+            "name": "Debug unit tests",
+            "cargo": {
+                "args": ["test", "--no-run", "--lib", "--manifest-path", "rust/Cargo.toml"],
+                "filter": { "kind": "lib" }
+            },
+            "args": [],
+            "cwd": "${workspaceFolder}/rust"
+        }
+    ]
+}

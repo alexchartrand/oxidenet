@@ -3,6 +3,7 @@
 pub mod bitboard;
 pub mod board;
 pub mod encode;
+pub mod game;
 pub mod types;
 mod python;
 

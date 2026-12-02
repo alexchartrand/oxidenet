@@ -51,6 +51,8 @@ pub struct Board {
     pieces: [[Bitboard; 6]; 2],
     /// `colors[color]`: union of that side's pieces.
     colors: [Bitboard; 2],
+    /// Mailbox indexed by square, mirroring the bitboards for O(1) `piece_at`.
+    mailbox: [Option<Piece>; 64],
     side_to_move: Color,
     castling: u8,
     ep_square: Option<Square>,
@@ -69,6 +71,7 @@ impl Board {
         Self {
             pieces: [[Bitboard::EMPTY; 6]; 2],
             colors: [Bitboard::EMPTY; 2],
+            mailbox: [None; 64],
             side_to_move: Color::White,
             castling: 0,
             ep_square: None,
@@ -113,18 +116,28 @@ impl Board {
         self.fullmove_number
     }
 
+    pub fn set_side_to_move(&mut self, color: Color) {
+        self.side_to_move = color;
+    }
+
+    pub fn set_castling_rights(&mut self, rights: u8) {
+        self.castling = rights & 0b1111;
+    }
+
+    pub fn set_ep_square(&mut self, sq: Option<Square>) {
+        self.ep_square = sq;
+    }
+
+    pub fn set_halfmove_clock(&mut self, n: u16) {
+        self.halfmove_clock = n;
+    }
+
+    pub fn set_fullmove_number(&mut self, n: u16) {
+        self.fullmove_number = n;
+    }
+
     pub fn piece_at(&self, sq: Square) -> Option<Piece> {
-        let color = if self.colors[0].contains(sq) {
-            Color::White
-        } else if self.colors[1].contains(sq) {
-            Color::Black
-        } else {
-            return None;
-        };
-        let kind = PieceKind::ALL
-            .into_iter()
-            .find(|k| self.pieces[color.index()][k.index()].contains(sq))?;
-        Some(Piece { color, kind })
+        self.mailbox[sq.index() as usize]
     }
 
     /// Places `piece` on `sq`, replacing whatever was there.
@@ -133,11 +146,12 @@ impl Board {
         let bb = Bitboard::from_square(sq);
         self.pieces[piece.color.index()][piece.kind.index()] |= bb;
         self.colors[piece.color.index()] |= bb;
+        self.mailbox[sq.index() as usize] = Some(piece);
     }
 
     /// Removes and returns the piece on `sq`, if any.
     pub fn remove(&mut self, sq: Square) -> Option<Piece> {
-        let piece = self.piece_at(sq)?;
+        let piece = self.mailbox[sq.index() as usize].take()?;
         let mask = !Bitboard::from_square(sq);
         self.pieces[piece.color.index()][piece.kind.index()] &= mask;
         self.colors[piece.color.index()] &= mask;
@@ -350,5 +364,24 @@ mod tests {
         assert!(b.by_color(Color::White).is_empty());
         assert_eq!(b.remove(e4), Some(bn));
         assert!(b.occupied().is_empty());
+        assert_eq!(b.piece_at(e4), None);
+    }
+
+    #[test]
+    fn mailbox_matches_bitboards() {
+        let b = Board::from_fen(
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        )
+        .unwrap();
+        for i in 0..64u8 {
+            let sq = Square::new_unchecked(i);
+            let from_bb = [Color::White, Color::Black].into_iter().find_map(|color| {
+                PieceKind::ALL
+                    .into_iter()
+                    .find(|k| b.pieces(color, *k).contains(sq))
+                    .map(|kind| Piece { color, kind })
+            });
+            assert_eq!(b.piece_at(sq), from_bb, "mismatch on {sq}");
+        }
     }
 }
