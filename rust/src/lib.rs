@@ -1,0 +1,14 @@
+//! Bitboard chess core, exposed to Python as `chess._core`.
+
+pub mod bitboard;
+pub mod board;
+pub mod encode;
+pub mod types;
+mod python;
+
+use pyo3::prelude::*;
+
+#[pymodule]
+fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    python::register(m)
+}

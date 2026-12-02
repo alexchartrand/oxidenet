@@ -1,0 +1,38 @@
+[project]
+name = "chess"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "httpx>=0.29.0",
+    "numpy>=2",
+    "pydantic>=2.14.4",
+]
+
+[dependency-groups]
+dev = [
+    "maturin>=1.16,<2",
+    "pytest>=8",
+]
+
+[project.scripts]
+chess = "chess:main"
+
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[tool.maturin]
+# Rust crate lives in rust/, Python package in src/chess; extension installs as chess._core.
+manifest-path = "rust/Cargo.toml"
+python-source = "src"
+module-name = "chess._core"
+
+[tool.uv]
+# Rebuild the extension on `uv run`/`uv sync` when Rust sources change.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "rust/Cargo.toml" },
+    { file = "rust/src/**/*.rs" },
+]
