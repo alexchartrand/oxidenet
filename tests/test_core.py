@@ -1,31 +1,31 @@
 import numpy as np
 import pytest
 
-from chess.board import NUM_PLANES, STARTING_FEN, Board, encode_batch
+from chess.game import NUM_PLANES, STARTING_FEN, Game, encode_batch
 
 
 def test_startpos():
-    b = Board()
-    assert b.fen() == STARTING_FEN
-    assert b.turn is True
-    assert b.bitboard("P") == 0xFF00
-    assert b.occupied().bit_count() == 32
-    assert b.piece_at(4) == "K"  # e1
-    assert b.piece_at(28) is None  # e4
+    g = Game()
+    assert g.fen() == STARTING_FEN
+    assert g.turn is True
+    assert g.bitboard("P") == 0xFF00
+    assert g.occupied().bit_count() == 32
+    assert g.piece_at(4) == "K"  # e1
+    assert g.piece_at(28) is None  # e4
 
 
 def test_fen_round_trip():
     fen = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R b Kq - 3 17"
-    assert Board(fen).fen() == fen
+    assert Game(fen).fen() == fen
 
 
 def test_invalid_fen():
     with pytest.raises(ValueError):
-        Board("not a fen")
+        Game("not a fen")
 
 
 def test_encode():
-    planes = Board().encode()
+    planes = Game().encode()
     assert planes.shape == (NUM_PLANES, 8, 8)
     assert planes.dtype == np.uint8
     assert planes.sum() == 32
@@ -34,14 +34,69 @@ def test_encode():
 
 
 def test_encode_batch():
-    boards = [Board(), Board("4k3/8/8/8/8/8/8/4K3 w - - 0 1")]
-    batch = encode_batch(boards)
+    games = [Game(), Game("4k3/8/8/8/8/8/8/4K3 w - - 0 1")]
+    batch = encode_batch(games)
     assert batch.shape == (2, NUM_PLANES, 8, 8)
-    assert np.array_equal(batch[0], boards[0].encode())
+    assert np.array_equal(batch[0], games[0].encode())
     assert batch[1].sum() == 2
 
 
 def test_copy_is_independent():
-    b = Board()
-    assert b.copy() == b
-    assert b.copy() is not b
+    g = Game()
+    assert g.copy() == g
+    assert g.copy() is not g
+
+
+def test_make_and_unmake():
+    g = Game()
+    start_key = g.key
+    for m in ["e2e4", "c7c5", "e4e5", "d7d5"]:
+        g.make_move(m)
+    assert g.moves() == ["e2e4", "c7c5", "e4e5", "d7d5"]
+    assert g.ply == 4
+    assert g.ep_square == 43  # d6
+    assert g.turn
+    g.make_move("e5d6")  # en passant
+    assert g.piece_at(35) is None  # d5 pawn captured
+    assert g.fen() == "rnbqkbnr/pp2pppp/3P4/2p5/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 3"
+    while g.unmake_move() is not None:
+        pass
+    assert g.fen() == STARTING_FEN
+    assert g.key == start_key
+
+
+def test_state_getters():
+    g = Game("4k3/8/8/8/8/8/8/4K3 b Kq - 12 40")
+    assert g.turn is False
+    assert g.castling_rights == 1 | 8
+    assert g.ep_square is None
+    assert g.halfmove_clock == 12
+    assert g.fullmove_number == 40
+
+
+def test_threefold_repetition():
+    g = Game()
+    for _ in range(2):
+        for m in ["g1f3", "g8f6", "f3g1", "f6g8"]:
+            g.make_move(m)
+    assert g.is_threefold_repetition()
+    assert not g.is_fifty_move_draw()
+
+
+def test_invalid_moves():
+    g = Game("4k3/8/8/8/8/8/8/4K3 w - - 0 1")
+    for bad in ["", "e2", "e2e9", "e7e8k"]:
+        with pytest.raises(ValueError):
+            g.make_move(bad)
+    with pytest.raises(ValueError):
+        g.make_move("a1a2")  # empty from-square
+    with pytest.raises(ValueError):
+        g.make_move("e1g1")  # castling without a rook
+    assert g.ply == 0
+
+
+def test_equality_ignores_history():
+    a = Game()
+    for m in ["g1f3", "g8f6", "f3g1", "f6g8"]:
+        a.make_move(m)
+    assert a == Game("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 4 3")

@@ -6,12 +6,13 @@
 //! Edit `main` freely; this file isn't part of the library or the Python build.
 
 use _core::bitboard::Bitboard;
-use _core::board::{Board, STARTING_FEN};
+use _core::game::{Game, STARTING_FEN};
 use _core::types::{Color, PieceKind, Square};
 
 fn main() {
     let fen = std::env::args().nth(1).unwrap_or_else(|| STARTING_FEN.to_string());
-    let mut board = Board::from_fen(&fen).unwrap_or_else(|e| panic!("{e}"));
+    let game = Game::from_fen(&fen).unwrap_or_else(|e| panic!("{e}"));
+    let mut board = game.board().clone();
 
     println!("FEN: {fen}\n");
     println!("{board}");

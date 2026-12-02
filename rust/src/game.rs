@@ -1,127 +1,55 @@
-//! A game: a [`Board`] plus the dynamics around it (making/unmaking moves,
-//! history, draw detection) and an incrementally maintained Zobrist key.
+//! A game: a [`Board`] (piece placement) plus the rest of the position state
+//! (side to move, castling rights, en passant, move counters), the dynamics
+//! around it (making/unmaking moves, history, draw detection) and an
+//! incrementally maintained Zobrist key.
 
 use std::fmt;
 
-use crate::board::{Board, FenError, castling};
+use crate::board::Board;
 use crate::types::{Color, Piece, PieceKind, Square};
+use crate::zobrist::ZOBRIST;
 
-// ---------------------------------------------------------------------------
-// Zobrist hashing
-// ---------------------------------------------------------------------------
+pub const STARTING_FEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
-/// Random 64-bit keys used to hash a position.
-///
-/// The key of a position is the XOR of:
-/// - one entry per piece on the board (`pieces[color][kind][square]`),
-/// - `castling[rights]` for the current 4-bit castling mask,
-/// - `ep_file[file]` if an en passant square is set,
-/// - `side` if black is to move.
-#[derive(Clone, Debug)]
-pub struct ZobristRandoms {
-    pieces: [[[u64; 64]; 6]; 2],
-    castling: [u64; 16],
-    ep_file: [u64; 8],
-    side: u64,
+pub mod castling {
+    pub const WHITE_KINGSIDE: u8 = 1;
+    pub const WHITE_QUEENSIDE: u8 = 2;
+    pub const BLACK_KINGSIDE: u8 = 4;
+    pub const BLACK_QUEENSIDE: u8 = 8;
+    pub const ALL: [(u8, char); 4] = [
+        (WHITE_KINGSIDE, 'K'),
+        (WHITE_QUEENSIDE, 'Q'),
+        (BLACK_KINGSIDE, 'k'),
+        (BLACK_QUEENSIDE, 'q'),
+    ];
 }
 
-/// The global, compile-time generated Zobrist table.
-pub static ZOBRIST: ZobristRandoms = ZobristRandoms::new(0x9E37_79B9_7F4A_7C15);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FenError {
+    MissingField(&'static str),
+    TooManyFields,
+    Placement(String),
+    SideToMove(String),
+    Castling(String),
+    EnPassant(String),
+    Counter(String),
+}
 
-impl ZobristRandoms {
-    /// Deterministically fills the table from `seed` using SplitMix64.
-    pub const fn new(seed: u64) -> Self {
-        let mut state = seed;
-        let mut pieces = [[[0u64; 64]; 6]; 2];
-        let mut c = 0;
-        while c < 2 {
-            let mut k = 0;
-            while k < 6 {
-                let mut sq = 0;
-                while sq < 64 {
-                    pieces[c][k][sq] = splitmix64(&mut state);
-                    sq += 1;
-                }
-                k += 1;
-            }
-            c += 1;
+impl fmt::Display for FenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FenError::MissingField(name) => write!(f, "FEN is missing the {name} field"),
+            FenError::TooManyFields => write!(f, "FEN has more than 6 fields"),
+            FenError::Placement(s) => write!(f, "invalid piece placement: {s:?}"),
+            FenError::SideToMove(s) => write!(f, "invalid side to move: {s:?}"),
+            FenError::Castling(s) => write!(f, "invalid castling rights: {s:?}"),
+            FenError::EnPassant(s) => write!(f, "invalid en passant square: {s:?}"),
+            FenError::Counter(s) => write!(f, "invalid move counter: {s:?}"),
         }
-
-        // Castling keys are built from 4 independent per-right keys so that
-        // `castling[a] ^ castling[b] == castling[a ^ b]`.
-        let mut per_right = [0u64; 4];
-        let mut i = 0;
-        while i < 4 {
-            per_right[i] = splitmix64(&mut state);
-            i += 1;
-        }
-        let mut castling = [0u64; 16];
-        let mut mask = 0;
-        while mask < 16 {
-            let mut bit = 0;
-            while bit < 4 {
-                if mask & (1 << bit) != 0 {
-                    castling[mask] ^= per_right[bit];
-                }
-                bit += 1;
-            }
-            mask += 1;
-        }
-
-        let mut ep_file = [0u64; 8];
-        let mut f = 0;
-        while f < 8 {
-            ep_file[f] = splitmix64(&mut state);
-            f += 1;
-        }
-
-        let side = splitmix64(&mut state);
-        Self { pieces, castling, ep_file, side }
-    }
-
-    pub fn piece(&self, piece: Piece, sq: Square) -> u64 {
-        self.pieces[piece.color.index()][piece.kind.index()][sq.index() as usize]
-    }
-
-    pub fn castling(&self, rights: u8) -> u64 {
-        self.castling[(rights & 0b1111) as usize]
-    }
-
-    pub fn ep_file(&self, file: u8) -> u64 {
-        self.ep_file[file as usize]
-    }
-
-    pub fn side(&self) -> u64 {
-        self.side
-    }
-
-    /// Computes the key of `board` from scratch.
-    pub fn hash(&self, board: &Board) -> u64 {
-        let mut key = 0;
-        for i in 0..64u8 {
-            let sq = Square::new_unchecked(i);
-            if let Some(p) = board.piece_at(sq) {
-                key ^= self.piece(p, sq);
-            }
-        }
-        key ^= self.castling(board.castling_rights());
-        if let Some(ep) = board.ep_square() {
-            key ^= self.ep_file(ep.file());
-        }
-        if board.side_to_move() == Color::Black {
-            key ^= self.side;
-        }
-        key
     }
 }
 
-const fn splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
+impl std::error::Error for FenError {}
 
 // ---------------------------------------------------------------------------
 // Moves
@@ -186,15 +114,39 @@ const CASTLING_KEEP: [u8; 64] = {
     t
 };
 
+/// Position state beyond piece placement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct State {
+    pub side_to_move: Color,
+    /// 4-bit mask of [`castling`] flags.
+    pub castling: u8,
+    pub ep_square: Option<Square>,
+    pub halfmove_clock: u16,
+    pub fullmove_number: u16,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            side_to_move: Color::White,
+            castling: castling::WHITE_KINGSIDE
+                | castling::WHITE_QUEENSIDE
+                | castling::BLACK_KINGSIDE
+                | castling::BLACK_QUEENSIDE,
+            ep_square: None,
+            halfmove_clock: 0,
+            fullmove_number: 1,
+        }
+    }
+}
+
 /// Everything needed to take a move back.
 #[derive(Clone, Copy, Debug)]
 struct Undo {
     mv: Move,
     captured: Option<(Piece, Square)>,
-    castling: u8,
-    ep_square: Option<Square>,
-    halfmove_clock: u16,
-    fullmove_number: u16,
+    /// State *before* `mv`.
+    state: State,
     /// Zobrist key of the position *before* `mv`.
     key: u64,
 }
@@ -202,6 +154,7 @@ struct Undo {
 #[derive(Clone, Debug)]
 pub struct Game {
     board: Board,
+    state: State,
     key: u64,
     history: Vec<Undo>,
 }
@@ -213,21 +166,104 @@ impl Default for Game {
 }
 
 impl Game {
+    /// The standard starting position.
     pub fn new() -> Self {
-        Self::from_board(Board::startpos())
+        Self::from_parts(Board::startpos(), State::default())
     }
 
-    pub fn from_board(board: Board) -> Self {
-        let key = ZOBRIST.hash(&board);
-        Self { board, key, history: Vec::new() }
+    pub fn from_parts(board: Board, mut state: State) -> Self {
+        state.castling &= 0b1111;
+        let key = ZOBRIST.hash(&board, &state);
+        Self { board, state, key, history: Vec::new() }
     }
 
     pub fn from_fen(fen: &str) -> Result<Self, FenError> {
-        Board::from_fen(fen).map(Self::from_board)
+        let mut fields = fen.split_whitespace();
+        let placement = fields.next().ok_or(FenError::MissingField("piece placement"))?;
+        let side = fields.next().ok_or(FenError::MissingField("side to move"))?;
+        let castling = fields.next().ok_or(FenError::MissingField("castling"))?;
+        let ep = fields.next().ok_or(FenError::MissingField("en passant"))?;
+        let halfmove = fields.next().unwrap_or("0");
+        let fullmove = fields.next().unwrap_or("1");
+        if fields.next().is_some() {
+            return Err(FenError::TooManyFields);
+        }
+
+        let board = Board::from_placement(placement)
+            .ok_or_else(|| FenError::Placement(placement.to_string()))?;
+
+        let side_to_move = match side {
+            "w" => Color::White,
+            "b" => Color::Black,
+            _ => return Err(FenError::SideToMove(side.to_string())),
+        };
+
+        let mut rights = 0;
+        if castling != "-" {
+            for c in castling.chars() {
+                let (flag, _) = castling::ALL
+                    .into_iter()
+                    .find(|&(_, ch)| ch == c)
+                    .ok_or_else(|| FenError::Castling(castling.to_string()))?;
+                rights |= flag;
+            }
+        }
+
+        let ep_square = if ep == "-" {
+            None
+        } else {
+            Some(
+                Square::parse(ep)
+                    .filter(|s| s.rank() == 2 || s.rank() == 5)
+                    .ok_or_else(|| FenError::EnPassant(ep.to_string()))?,
+            )
+        };
+
+        let halfmove_clock = halfmove
+            .parse()
+            .map_err(|_| FenError::Counter(halfmove.to_string()))?;
+        let fullmove_number = fullmove
+            .parse()
+            .map_err(|_| FenError::Counter(fullmove.to_string()))?;
+
+        let state = State { side_to_move, castling: rights, ep_square, halfmove_clock, fullmove_number };
+        Ok(Self::from_parts(board, state))
+    }
+
+    pub fn to_fen(&self) -> String {
+        let st = &self.state;
+        let mut s = self.board.to_placement();
+
+        s.push_str(match st.side_to_move {
+            Color::White => " w ",
+            Color::Black => " b ",
+        });
+
+        if st.castling == 0 {
+            s.push('-');
+        } else {
+            for (flag, c) in castling::ALL {
+                if st.castling & flag != 0 {
+                    s.push(c);
+                }
+            }
+        }
+
+        match st.ep_square {
+            Some(sq) => s.push_str(&format!(" {sq}")),
+            None => s.push_str(" -"),
+        }
+
+        s.push_str(&format!(" {} {}", st.halfmove_clock, st.fullmove_number));
+        s
     }
 
     pub fn board(&self) -> &Board {
         &self.board
+    }
+
+    pub fn state(&self) -> &State {
+        &self.state
     }
 
     /// Zobrist key of the current position.
@@ -236,7 +272,29 @@ impl Game {
     }
 
     pub fn side_to_move(&self) -> Color {
-        self.board.side_to_move()
+        self.state.side_to_move
+    }
+
+    pub fn castling_rights(&self) -> u8 {
+        self.state.castling
+    }
+
+    pub fn ep_square(&self) -> Option<Square> {
+        self.state.ep_square
+    }
+
+    pub fn halfmove_clock(&self) -> u16 {
+        self.state.halfmove_clock
+    }
+
+    pub fn fullmove_number(&self) -> u16 {
+        self.state.fullmove_number
+    }
+
+    /// True if both games are at the same position (board and state),
+    /// regardless of how they got there.
+    pub fn same_position(&self, other: &Self) -> bool {
+        self.board == other.board && self.state == other.state
     }
 
     /// Moves played so far, oldest first.
@@ -259,18 +317,11 @@ impl Game {
         let z = &ZOBRIST;
         let piece = self.board.piece_at(mv.from).expect("make_move: no piece on from-square");
         let us = piece.color;
-        let old_castling = self.board.castling_rights();
-        let old_ep = self.board.ep_square();
+        let old = self.state;
+        let old_castling = old.castling;
+        let old_ep = old.ep_square;
 
-        let mut undo = Undo {
-            mv,
-            captured: None,
-            castling: old_castling,
-            ep_square: old_ep,
-            halfmove_clock: self.board.halfmove_clock(),
-            fullmove_number: self.board.fullmove_number(),
-            key: self.key,
-        };
+        let mut undo = Undo { mv, captured: None, state: old, key: self.key };
 
         // Strip the state-dependent parts of the key; re-added at the end.
         self.key ^= z.castling(old_castling);
@@ -314,17 +365,21 @@ impl Game {
         let new_ep = (is_pawn && mv.from.rank().abs_diff(mv.to.rank()) == 2)
             .then(|| Square::new_unchecked((mv.from.index() + mv.to.index()) / 2));
 
-        self.board.set_castling_rights(new_castling);
-        self.board.set_ep_square(new_ep);
-        self.board.set_halfmove_clock(if is_pawn || undo.captured.is_some() {
-            0
-        } else {
-            undo.halfmove_clock.saturating_add(1)
-        });
-        if us == Color::Black {
-            self.board.set_fullmove_number(undo.fullmove_number.saturating_add(1));
-        }
-        self.board.set_side_to_move(us.opposite());
+        self.state = State {
+            side_to_move: us.opposite(),
+            castling: new_castling,
+            ep_square: new_ep,
+            halfmove_clock: if is_pawn || undo.captured.is_some() {
+                0
+            } else {
+                old.halfmove_clock.saturating_add(1)
+            },
+            fullmove_number: if us == Color::Black {
+                old.fullmove_number.saturating_add(1)
+            } else {
+                old.fullmove_number
+            },
+        };
 
         self.key ^= z.castling(new_castling) ^ z.side();
         if let Some(ep) = new_ep {
@@ -359,11 +414,7 @@ impl Game {
             b.put(victim, sq);
         }
 
-        b.set_side_to_move(original.color);
-        b.set_castling_rights(undo.castling);
-        b.set_ep_square(undo.ep_square);
-        b.set_halfmove_clock(undo.halfmove_clock);
-        b.set_fullmove_number(undo.fullmove_number);
+        self.state = undo.state;
         self.key = undo.key;
         Some(mv)
     }
@@ -374,7 +425,7 @@ impl Game {
         self.history
             .iter()
             .rev()
-            .take(self.board.halfmove_clock() as usize)
+            .take(self.state.halfmove_clock as usize)
             .skip(1)
             .step_by(2)
             .filter(|u| u.key == self.key)
@@ -386,7 +437,7 @@ impl Game {
     }
 
     pub fn is_fifty_move_draw(&self) -> bool {
-        self.board.halfmove_clock() >= 100
+        self.state.halfmove_clock >= 100
     }
 
     fn place(&mut self, piece: Piece, sq: Square) {
@@ -404,25 +455,12 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board::STARTING_FEN;
 
     fn play(game: &mut Game, moves: &str) {
         for m in moves.split_whitespace() {
             game.make_move(Move::parse_uci(m).unwrap());
-            assert_eq!(game.key(), ZOBRIST.hash(game.board()), "key drift after {m}");
+            assert_eq!(game.key(), ZOBRIST.hash(game.board(), game.state()), "key drift after {m}");
         }
-    }
-
-    #[test]
-    fn zobrist_table_is_distinct() {
-        let mut all: Vec<u64> = ZOBRIST.pieces.iter().flatten().flatten().copied().collect();
-        all.extend(&ZOBRIST.castling[1..]);
-        all.extend(&ZOBRIST.ep_file);
-        all.push(ZOBRIST.side);
-        let n = all.len();
-        all.sort_unstable();
-        all.dedup();
-        assert_eq!(all.len(), n);
     }
 
     #[test]
@@ -433,16 +471,16 @@ mod tests {
         // Castling both ways and a promotion.
         let mut g2 = Game::from_fen("r3k2r/1P6/8/8/8/8/6p1/R3K2R w KQkq - 0 1").unwrap();
         play(&mut g2, "e1g1 e8c8 b7b8q g2f1n a1a8");
-        assert_eq!(g2.board().castling_rights(), 0);
+        assert_eq!(g2.castling_rights(), 0);
 
         for (game, fen) in [
             (&mut g, STARTING_FEN),
             (&mut g2, "r3k2r/1P6/8/8/8/8/6p1/R3K2R w KQkq - 0 1"),
         ] {
             while game.unmake_move().is_some() {
-                assert_eq!(game.key(), ZOBRIST.hash(game.board()));
+                assert_eq!(game.key(), ZOBRIST.hash(game.board(), game.state()));
             }
-            assert_eq!(game.board().to_fen(), fen);
+            assert_eq!(game.to_fen(), fen);
         }
     }
 
@@ -450,7 +488,7 @@ mod tests {
     fn en_passant_capture() {
         let mut g = Game::from_fen("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1").unwrap();
         play(&mut g, "e5d6");
-        assert_eq!(g.board().to_fen(), "4k3/8/3P4/8/8/8/8/4K3 b - - 0 1");
+        assert_eq!(g.to_fen(), "4k3/8/3P4/8/8/8/8/4K3 b - - 0 1");
     }
 
     #[test]
@@ -475,6 +513,42 @@ mod tests {
         // A pawn move resets the window.
         play(&mut g, "e2e4");
         assert_eq!(g.repetition_count(), 0);
+    }
+
+    #[test]
+    fn fens_round_trip() {
+        assert_eq!(Game::new().to_fen(), STARTING_FEN);
+        for fen in [
+            STARTING_FEN,
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+            "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq c6 0 2",
+            "4k3/8/8/8/8/8/8/4K3 b Kq - 12 40",
+        ] {
+            assert_eq!(Game::from_fen(fen).unwrap().to_fen(), fen);
+        }
+    }
+
+    #[test]
+    fn fen_counters_are_optional() {
+        let g = Game::from_fen("4k3/8/8/8/8/8/8/4K3 w - -").unwrap();
+        assert_eq!(g.to_fen(), "4k3/8/8/8/8/8/8/4K3 w - - 0 1");
+    }
+
+    #[test]
+    fn rejects_bad_fens() {
+        for fen in [
+            "",
+            "8/8/8/8/8/8/8 w - - 0 1",
+            "9/8/8/8/8/8/8/8 w - - 0 1",
+            "8/8/8/8/8/8/8/8 x - - 0 1",
+            "8/8/8/8/8/8/8/8 w X - 0 1",
+            "8/8/8/8/8/8/8/8 w - e4 0 1",
+            "8/8/8/8/8/8/8/8 w - - a 1",
+            "8/8/8/8/8/8/8/8 w - - 0 1 x",
+        ] {
+            assert!(Game::from_fen(fen).is_err(), "accepted {fen:?}");
+        }
     }
 
     #[test]
