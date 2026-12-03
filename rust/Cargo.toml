@@ -1,3 +1,8 @@
+[workspace]
+# The core (this package) plus offline tools. Tools are separate crates so
+# their dependencies (e.g. the GPL SCID reader) never link into `_core`.
+members = [".", "tools/scid-convert"]
+
 [package]
 name = "oxidenet-core"
 version = "0.1.0"

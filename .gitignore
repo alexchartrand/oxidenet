@@ -13,3 +13,6 @@ wheels/
 target/
 *.so
 *.pyd
+
+# Converted training data
+output/

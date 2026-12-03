@@ -4,10 +4,12 @@ pub mod bitboard;
 pub mod board;
 pub mod encode;
 pub mod game;
+pub mod gamefile;
 pub mod types;
 pub mod zobrist;
 mod magic;
 pub mod move_generator;
+pub mod pgn;
 mod python;
 
 use pyo3::prelude::*;

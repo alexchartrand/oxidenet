@@ -121,6 +121,13 @@ impl Move {
         self.0
     }
 
+    /// Rebuilds a move from [`Move::bits`]. The bits are not checked against
+    /// any position: only pass values that came from `bits()` on a legal move.
+    #[inline]
+    pub const fn from_bits(bits: u16) -> Self {
+        Self(bits)
+    }
+
     /// Captures, including en passant and capturing promotions.
     #[inline]
     pub const fn is_capture(self) -> bool {

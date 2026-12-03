@@ -1,0 +1,13 @@
+[package]
+name = "scid-convert"
+version = "0.1.0"
+edition = "2024"
+publish = false
+# Links chess-scid-rw, so this binary is GPL. The .oxg files it writes are
+# plain data and are not affected.
+license = "GPL-3.0-or-later"
+description = "Converts SCID (.si4/.si5) databases into OxideNET .oxg game files"
+
+[dependencies]
+oxidenet = { package = "oxidenet-core", path = "../.." }
+chess-scid-rw = { git = "https://github.com/alexchartrand/chess-scid-rw", rev = "6253187d211ed872a3b545fc251e85fec88dd8f8", default-features = false }

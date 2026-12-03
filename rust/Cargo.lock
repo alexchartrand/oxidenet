@@ -67,6 +67,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "chess-scid-rw"
+version = "1.0.0"
+source = "git+https://github.com/alexchartrand/chess-scid-rw?rev=6253187d211ed872a3b545fc251e85fec88dd8f8#6253187d211ed872a3b545fc251e85fec88dd8f8"
+
+[[package]]
 name = "ciborium"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -572,6 +577,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "scid-convert"
+version = "0.1.0"
+dependencies = [
+ "chess-scid-rw",
+ "oxidenet-core",
 ]
 
 [[package]]
