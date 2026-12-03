@@ -9,7 +9,8 @@ A deep learning chess engine with a Rust bitboard core exposed to Python.
 - `src/oxidenet/chesscom`: chess.com API client for fetching games
 
 ```sh
-uv sync
+uv sync --extra cpu      # dev machine: CPU-only PyTorch
+uv sync --extra cu132    # training machine: PyTorch with CUDA 13.2
 uv run pytest
 cargo bench --manifest-path rust/Cargo.toml
 ```

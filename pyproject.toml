@@ -10,6 +10,11 @@ dependencies = [
     "pydantic>=2.14.4",
 ]
 
+[project.optional-dependencies]
+# Pick one: `uv sync --extra cpu` (dev) or `uv sync --extra cu132` (GPU training).
+cpu = ["torch>=2.15"]
+cu132 = ["torch>=2.15"]
+
 [dependency-groups]
 dev = [
     "maturin>=1.16,<2",
@@ -36,3 +41,20 @@ cache-keys = [
     { file = "rust/Cargo.toml" },
     { file = "rust/src/**/*.rs" },
 ]
+conflicts = [[{ extra = "cpu" }, { extra = "cu132" }]]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu132", extra = "cu132" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
