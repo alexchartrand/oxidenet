@@ -2,6 +2,7 @@
 
 pub mod bitboard;
 pub mod board;
+pub mod dataset;
 pub mod encode;
 pub mod game;
 pub mod gamefile;

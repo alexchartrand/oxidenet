@@ -1,9 +1,12 @@
+import os
 from collections.abc import Sequence
 
 import numpy as np
 from numpy.typing import NDArray
 
 NUM_PLANES: int
+POLICY_SIZE: int
+"""Size of the policy head: from * 64 + to (queen promotions included), then 144 under-promotion slots."""
 STARTING_FEN: str
 
 class Game:
@@ -36,6 +39,8 @@ class Game:
         """Plays a legal UCI move ("e2e4", "e7e8q", castling as "e1g1"). Raises ValueError if malformed or illegal."""
     def legal_moves(self) -> list[str]:
         """Legal moves for the side to move, in UCI notation."""
+    def legal_move_indices(self) -> list[int]:
+        """Policy index of each legal move, aligned with legal_moves(). For masking the policy output."""
     def unmake_move(self) -> str | None:
         """Takes back the last move and returns it in UCI notation, or None at the start."""
     def moves(self) -> list[str]:
@@ -71,3 +76,16 @@ class Game:
 
 def encode_batch(games: Sequence[Game]) -> NDArray[np.uint8]:
     """(N, 12, 8, 8) uint8 array of the games' current positions."""
+
+class PositionSet:
+    """Every position of the kept games in an .oxg file, numbered 0..len()-1."""
+
+    def __init__(self, path: str | os.PathLike[str], *, min_elo: int = 0, require_result: bool = True) -> None:
+        """min_elo: both players rated at least this. require_result: skip games with unknown result."""
+    def __len__(self) -> int: ...
+    @property
+    def num_games(self) -> int: ...
+    def get_batch(
+        self, positions: NDArray[np.uint64]
+    ) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.int64], NDArray[np.int8]]:
+        """(planes (N,12,8,8) uint8, turn (N,) uint8 1=white, policy (N,) int64, value (N,) int8 for side to move)."""

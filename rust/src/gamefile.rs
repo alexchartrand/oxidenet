@@ -99,6 +99,52 @@ impl GameRecord {
     }
 }
 
+/// The fixed 16-byte part of a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordHeader {
+    pub game_id: u64,
+    pub plies: usize,
+    pub white_elo: u16,
+    pub black_elo: u16,
+    pub outcome: Outcome,
+}
+
+/// A record borrowed from a [`GameFile`]; moves are decoded lazily.
+#[derive(Debug, Clone, Copy)]
+pub struct RecordRef<'a> {
+    pub header: RecordHeader,
+    pub start_fen: Option<&'a str>,
+    move_bytes: &'a [u8],
+}
+
+impl RecordRef<'_> {
+    pub fn moves(&self) -> impl ExactSizeIterator<Item = Move> + '_ {
+        self.move_bytes.as_chunks::<2>().0.iter().map(|&b| Move::from_bits(u16::from_le_bytes(b)))
+    }
+
+    /// Move number `ply` (0-based). Panics if `ply >= header.plies`.
+    pub fn move_at(&self, ply: usize) -> Move {
+        Move::from_bits(u16::from_le_bytes([self.move_bytes[2 * ply], self.move_bytes[2 * ply + 1]]))
+    }
+
+    pub fn start(&self) -> io::Result<Game> {
+        match self.start_fen {
+            Some(fen) => Game::from_fen(fen).map_err(|_| invalid("bad FEN")),
+            None => Ok(Game::new()),
+        }
+    }
+
+    /// The position after `ply` moves, and the move played from it.
+    /// Panics if `ply >= header.plies`.
+    pub fn position(&self, ply: usize) -> io::Result<(Game, Move)> {
+        let mut game = self.start()?;
+        for mv in self.moves().take(ply) {
+            game.make_move(mv);
+        }
+        Ok((game, self.move_at(ply)))
+    }
+}
+
 /// Streams records into an `.oxg` file.
 pub struct GameWriter<W: Write> {
     out: W,
@@ -207,36 +253,54 @@ impl GameFile {
         self.offsets.is_empty()
     }
 
-    /// Decodes game `i`. Panics if `i >= len()`.
-    pub fn get(&self, i: usize) -> io::Result<GameRecord> {
-        let pos = self.offsets[i];
-        let h = &self.data[pos..pos + RECORD_HEADER_LEN];
-        let game_id = u64::from_le_bytes(h[0..8].try_into().unwrap());
-        let plies = u16::from_le_bytes([h[8], h[9]]) as usize;
-        let white_elo = u16::from_le_bytes([h[10], h[11]]);
-        let black_elo = u16::from_le_bytes([h[12], h[13]]);
-        let outcome = outcome_from_u8(h[14])?;
+    /// Fixed header of game `i`, without touching its moves. Panics if `i >= len()`.
+    pub fn header(&self, i: usize) -> io::Result<RecordHeader> {
+        let h = &self.data[self.offsets[i]..self.offsets[i] + RECORD_HEADER_LEN];
+        Ok(RecordHeader {
+            game_id: u64::from_le_bytes(h[0..8].try_into().unwrap()),
+            plies: u16::from_le_bytes([h[8], h[9]]) as usize,
+            white_elo: u16::from_le_bytes([h[10], h[11]]),
+            black_elo: u16::from_le_bytes([h[12], h[13]]),
+            outcome: outcome_from_u8(h[14])?,
+        })
+    }
 
+    /// Borrowed view of game `i`, without allocating. Panics if `i >= len()`.
+    pub fn record(&self, i: usize) -> io::Result<RecordRef<'_>> {
+        let pos = self.offsets[i];
+        let header = self.header(i)?;
         let mut cur = pos + RECORD_HEADER_LEN;
-        let start_fen = if h[15] & FLAG_CUSTOM_START != 0 {
+        let start_fen = if self.data[pos + 15] & FLAG_CUSTOM_START != 0 {
             let len = self.data[cur] as usize;
             let fen = std::str::from_utf8(&self.data[cur + 1..cur + 1 + len])
                 .map_err(|_| invalid("FEN is not UTF-8"))?;
-            Game::from_fen(fen).map_err(|_| invalid("bad FEN"))?;
             cur += 1 + len;
-            Some(fen.to_string())
+            Some(fen)
         } else {
             None
         };
+        let move_bytes = &self.data[cur..cur + header.plies * 2];
+        Ok(RecordRef { header, start_fen, move_bytes })
+    }
 
-        let moves = self.data[cur..cur + plies * 2]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&b| Move::from_bits(u16::from_le_bytes(b)))
-            .collect();
-
-        Ok(GameRecord { game_id, white_elo, black_elo, outcome, start_fen, moves })
+    /// Decodes game `i`. Panics if `i >= len()`.
+    pub fn get(&self, i: usize) -> io::Result<GameRecord> {
+        let r = self.record(i)?;
+        let start_fen = match r.start_fen {
+            Some(fen) => {
+                Game::from_fen(fen).map_err(|_| invalid("bad FEN"))?;
+                Some(fen.to_string())
+            }
+            None => None,
+        };
+        Ok(GameRecord {
+            game_id: r.header.game_id,
+            white_elo: r.header.white_elo,
+            black_elo: r.header.black_elo,
+            outcome: r.header.outcome,
+            start_fen,
+            moves: r.moves().collect(),
+        })
     }
 
     pub fn iter(&self) -> impl Iterator<Item = io::Result<GameRecord>> + '_ {

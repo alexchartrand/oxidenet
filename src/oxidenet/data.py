@@ -1,0 +1,156 @@
+"""Training batches from .oxg game files.
+
+Positions are rebuilt in Rust on demand (replaying each game up to the sampled
+ply, in parallel, with the GIL released), so batches are drawn uniformly from
+the whole file in shuffled order without holding positions in memory.
+
+    from torch.utils.data import DataLoader
+    from oxidenet.data import OxgDataset
+
+    ds = OxgDataset("output/online.oxg", batch_size=1024, min_elo=1800)
+    loader = DataLoader(ds, batch_size=None, pin_memory=True)
+    for epoch in range(epochs):
+        ds.set_epoch(epoch)
+        for batch in loader:
+            planes = batch["planes"].to(device, non_blocking=True).float()
+            ...
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, NamedTuple
+
+import numpy as np
+from numpy.typing import NDArray
+
+from oxidenet._core import PositionSet
+
+if TYPE_CHECKING:
+    import torch
+
+__all__ = ["Batch", "OxgDataset", "PositionSet", "iter_batches"]
+
+
+class Batch(NamedTuple):
+    planes: NDArray[np.uint8]
+    """(N, 12, 8, 8) piece planes, white PNBRQK then black."""
+    turn: NDArray[np.uint8]
+    """(N,) 1 if white is to move."""
+    policy: NDArray[np.int64]
+    """(N,) policy index of the move played (see POLICY_SIZE)."""
+    value: NDArray[np.int8]
+    """(N,) game result for the side to move: 1 win, 0 draw, -1 loss."""
+
+
+def iter_batches(
+    positions: PositionSet,
+    batch_size: int,
+    *,
+    shuffle: bool = True,
+    seed: int = 0,
+    drop_last: bool = False,
+    shard: int = 0,
+    num_shards: int = 1,
+) -> Iterator[Batch]:
+    """One epoch over every position in `positions`.
+
+    With `shuffle`, the order is a fresh permutation of all positions for each
+    `seed`. Batch k goes to shard `k % num_shards`, so DataLoader workers (or
+    distributed ranks) given the same seed split one epoch without overlap.
+    """
+    n = len(positions)
+    order: NDArray[np.uint64]
+    if shuffle:
+        order = np.random.default_rng(seed).permutation(n).astype(np.uint64)
+    else:
+        order = np.arange(n, dtype=np.uint64)
+    end = n - n % batch_size if drop_last else n
+    for k, start in enumerate(range(0, end, batch_size)):
+        if k % num_shards == shard:
+            yield Batch(*positions.get_batch(order[start : start + batch_size]))
+
+
+def _iterable_dataset_base() -> type:
+    try:
+        from torch.utils.data import IterableDataset
+    except ImportError:  # torch is optional; OxgDataset raises on construction instead.
+        return object
+    return IterableDataset
+
+
+class OxgDataset(_iterable_dataset_base()):  # type: ignore[misc]
+    """PyTorch IterableDataset yielding whole batches as dicts of tensors.
+
+    Use it with `DataLoader(ds, batch_size=None)`. Each epoch is a new shuffle
+    of every position; call `set_epoch(epoch)` before iterating (as with
+    DistributedSampler) so each epoch, and every worker, sees the same order.
+    Batching is already parallel in Rust, so `num_workers=0` is usually enough.
+    """
+
+    def __init__(
+        self,
+        path: str | os.PathLike[str],
+        batch_size: int,
+        *,
+        shuffle: bool = True,
+        seed: int = 0,
+        drop_last: bool = False,
+        min_elo: int = 0,
+        require_result: bool = True,
+    ) -> None:
+        import torch  # noqa: F401  # fail early if torch is missing
+
+        super().__init__()
+        self.path = os.fspath(path)
+        self.batch_size = batch_size
+        self.shuffle = shuffle
+        self.seed = seed
+        self.drop_last = drop_last
+        self.min_elo = min_elo
+        self.require_result = require_result
+        self.epoch = 0
+        self.positions = PositionSet(self.path, min_elo=min_elo, require_result=require_result)
+
+    def set_epoch(self, epoch: int) -> None:
+        self.epoch = epoch
+
+    def __len__(self) -> int:
+        """Batches per epoch."""
+        n = len(self.positions)
+        return n // self.batch_size if self.drop_last else -(-n // self.batch_size)
+
+    def __iter__(self) -> Iterator[dict[str, torch.Tensor]]:
+        import torch
+        from torch.utils.data import get_worker_info
+
+        info = get_worker_info()
+        shard, num_shards = (info.id, info.num_workers) if info else (0, 1)
+        batches = iter_batches(
+            self.positions,
+            self.batch_size,
+            shuffle=self.shuffle,
+            seed=self.seed * 1_000_003 + self.epoch,
+            drop_last=self.drop_last,
+            shard=shard,
+            num_shards=num_shards,
+        )
+        for b in batches:
+            yield {
+                "planes": torch.from_numpy(b.planes),
+                "turn": torch.from_numpy(b.turn),
+                "policy": torch.from_numpy(b.policy),
+                "value": torch.from_numpy(b.value),
+            }
+
+    # PositionSet holds the whole file in memory and isn't picklable; reopen it
+    # in each DataLoader worker instead of copying it.
+    def __getstate__(self) -> dict[str, object]:
+        state = self.__dict__.copy()
+        del state["positions"]
+        return state
+
+    def __setstate__(self, state: dict[str, object]) -> None:
+        self.__dict__.update(state)
+        self.positions = PositionSet(self.path, min_elo=self.min_elo, require_result=self.require_result)

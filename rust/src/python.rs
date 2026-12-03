@@ -1,11 +1,13 @@
 //! PyO3 bindings. Python-facing API lives here; the core modules stay pure Rust.
 
-use numpy::ndarray::{Array3, Array4};
-use numpy::{IntoPyArray, PyArray3, PyArray4};
-use pyo3::exceptions::PyValueError;
+use numpy::ndarray::{Array1, Array3, Array4};
+use numpy::{IntoPyArray, PyArray1, PyArray3, PyArray4, PyReadonlyArray1};
+use pyo3::exceptions::{PyIOError, PyIndexError, PyValueError};
 use pyo3::prelude::*;
 
+use crate::dataset::{Filter, Labels, POLICY_SIZE, PositionSet, policy_index};
 use crate::encode::{ENCODED_LEN, NUM_PLANES, encode, encode_into};
+use crate::gamefile::GameFile;
 use crate::game::{Game, STARTING_FEN};
 use crate::types::{Color, Piece, Square};
 
@@ -88,6 +90,12 @@ impl PyGame {
     /// Legal moves for the side to move in UCI notation.
     fn legal_moves(&self) -> Vec<String> {
         self.inner.legal_moves().iter().map(|m| m.to_string()).collect()
+    }
+
+    /// Policy-head index (`0..POLICY_SIZE`) of each legal move, in the same order
+    /// as `legal_moves()`. Use it to mask the network's policy output.
+    fn legal_move_indices(&self) -> Vec<u16> {
+        self.inner.legal_moves().iter().map(|&m| policy_index(m) as u16).collect()
     }
 
     /// Takes back the last move and returns it in UCI notation, or None at the start.
@@ -196,9 +204,71 @@ fn encode_batch<'py>(py: Python<'py>, games: Vec<PyRef<'py, PyGame>>) -> Bound<'
         .into_pyarray(py)
 }
 
+/// Every position of the kept games in an `.oxg` file, numbered `0..len()`.
+#[pyclass(name = "PositionSet", module = "oxidenet._core", frozen)]
+pub struct PyPositionSet {
+    inner: PositionSet,
+}
+
+type Batch<'py> = (
+    Bound<'py, PyArray4<u8>>,
+    Bound<'py, PyArray1<u8>>,
+    Bound<'py, PyArray1<i64>>,
+    Bound<'py, PyArray1<i8>>,
+);
+
+#[pymethods]
+impl PyPositionSet {
+    #[new]
+    #[pyo3(signature = (path, *, min_elo = 0, require_result = true))]
+    fn new(py: Python<'_>, path: std::path::PathBuf, min_elo: u16, require_result: bool) -> PyResult<Self> {
+        let inner = py
+            .detach(|| GameFile::open(&path).and_then(|f| PositionSet::new(f, Filter { min_elo, require_result })))
+            .map_err(|e| PyIOError::new_err(format!("{}: {e}", path.display())))?;
+        Ok(Self { inner })
+    }
+
+    fn __len__(&self) -> usize {
+        self.inner.len() as usize
+    }
+
+    #[getter]
+    fn num_games(&self) -> usize {
+        self.inner.num_games()
+    }
+
+    /// Builds the samples at `positions` (any order, repeats allowed), in parallel.
+    ///
+    /// Returns `(planes, turn, policy, value)`: `(N, 12, 8, 8)` uint8, `(N,)` uint8
+    /// (1 = white to move), `(N,)` int64 policy index of the move played, and
+    /// `(N,)` int8 result for the side to move (1 win, 0 draw, -1 loss).
+    fn get_batch<'py>(&self, py: Python<'py>, positions: PyReadonlyArray1<'py, u64>) -> PyResult<Batch<'py>> {
+        let positions = positions.as_slice()?.to_vec();
+        let len = self.inner.len();
+        if let Some(&bad) = positions.iter().find(|&&p| p >= len) {
+            return Err(PyIndexError::new_err(format!("position {bad} out of range ({len} positions)")));
+        }
+        let n = positions.len();
+        let mut planes = vec![0u8; n * ENCODED_LEN];
+        let mut labels = vec![Labels { turn: 0, policy: 0, value: 0 }; n];
+        py.detach(|| self.inner.sample_batch(&positions, &mut planes, &mut labels))
+            .map_err(|e| PyIOError::new_err(e.to_string()))?;
+
+        let planes = Array4::from_shape_vec((n, NUM_PLANES, 8, 8), planes).expect("sized to N * ENCODED_LEN");
+        Ok((
+            planes.into_pyarray(py),
+            Array1::from_iter(labels.iter().map(|l| l.turn)).into_pyarray(py),
+            Array1::from_iter(labels.iter().map(|l| i64::from(l.policy))).into_pyarray(py),
+            Array1::from_iter(labels.iter().map(|l| l.value)).into_pyarray(py),
+        ))
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGame>()?;
+    m.add_class::<PyPositionSet>()?;
     m.add_function(wrap_pyfunction!(encode_batch, m)?)?;
+    m.add("POLICY_SIZE", POLICY_SIZE)?;
     m.add("NUM_PLANES", NUM_PLANES)?;
     m.add("STARTING_FEN", STARTING_FEN)?;
     Ok(())
