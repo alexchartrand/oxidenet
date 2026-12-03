@@ -49,6 +49,16 @@ impl Board {
         self.colors[0] | self.colors[1]
     }
 
+    pub fn empty_squares(&self) -> Bitboard {
+        !self.occupied()
+    }
+
+    pub fn king_square(&self, color: Color) -> Square {
+        self.pieces(color, PieceKind::King)
+            .lsb()
+            .expect("king is always present")
+    }
+
     pub fn piece_at(&self, sq: Square) -> Option<Piece> {
         self.mailbox[sq.index() as usize]
     }

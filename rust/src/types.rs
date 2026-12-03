@@ -4,7 +4,30 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Square(u8);
 
+/// Defines the eight square constants of one rank, files a..h in order.
+macro_rules! rank_squares {
+    ($rank:expr; $a:ident $b:ident $c:ident $d:ident $e:ident $f:ident $g:ident $h:ident) => {
+        pub const $a: Square = Square($rank * 8);
+        pub const $b: Square = Square($rank * 8 + 1);
+        pub const $c: Square = Square($rank * 8 + 2);
+        pub const $d: Square = Square($rank * 8 + 3);
+        pub const $e: Square = Square($rank * 8 + 4);
+        pub const $f: Square = Square($rank * 8 + 5);
+        pub const $g: Square = Square($rank * 8 + 6);
+        pub const $h: Square = Square($rank * 8 + 7);
+    };
+}
+
 impl Square {
+    rank_squares!(0; A1 B1 C1 D1 E1 F1 G1 H1);
+    rank_squares!(1; A2 B2 C2 D2 E2 F2 G2 H2);
+    rank_squares!(2; A3 B3 C3 D3 E3 F3 G3 H3);
+    rank_squares!(3; A4 B4 C4 D4 E4 F4 G4 H4);
+    rank_squares!(4; A5 B5 C5 D5 E5 F5 G5 H5);
+    rank_squares!(5; A6 B6 C6 D6 E6 F6 G6 H6);
+    rank_squares!(6; A7 B7 C7 D7 E7 F7 G7 H7);
+    rank_squares!(7; A8 B8 C8 D8 E8 F8 G8 H8);
+
     pub const fn new(index: u8) -> Option<Self> {
         if index < 64 { Some(Self(index)) } else { None }
     }
@@ -123,5 +146,19 @@ impl Piece {
             Color::White => self.kind.char().to_ascii_uppercase(),
             Color::Black => self.kind.char(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn square_constants_match_names() {
+        assert_eq!(Square::A1.index(), 0);
+        assert_eq!(Square::H1.index(), 7);
+        assert_eq!(Square::E4, Square::parse("e4").unwrap());
+        assert_eq!(Square::H8.index(), 63);
+        assert_eq!(Square::C2.to_string(), "c2");
     }
 }

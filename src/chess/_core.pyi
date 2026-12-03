@@ -33,11 +33,21 @@ class Game:
 
     # Moves
     def make_move(self, uci: str) -> None:
-        """Plays a UCI move ("e2e4", "e7e8q"). Legality is not checked; raises ValueError if malformed."""
+        """Plays a legal UCI move ("e2e4", "e7e8q", castling as "e1g1"). Raises ValueError if malformed or illegal."""
+    def legal_moves(self) -> list[str]:
+        """Legal moves for the side to move, in UCI notation."""
     def unmake_move(self) -> str | None:
         """Takes back the last move and returns it in UCI notation, or None at the start."""
     def moves(self) -> list[str]:
         """Moves played so far in UCI notation, oldest first."""
+
+    # Game end
+    def is_check(self) -> bool:
+        """True if the side to move is in check."""
+    def is_checkmate(self) -> bool: ...
+    def is_stalemate(self) -> bool: ...
+    def is_insufficient_material(self) -> bool:
+        """Neither side has enough material to ever checkmate."""
 
     # Draws
     def repetition_count(self) -> int: ...

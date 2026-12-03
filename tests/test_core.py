@@ -92,7 +92,42 @@ def test_invalid_moves():
         g.make_move("a1a2")  # empty from-square
     with pytest.raises(ValueError):
         g.make_move("e1g1")  # castling without a rook
+    with pytest.raises(ValueError):
+        g.make_move("e1e3")  # not how a king moves
+    with pytest.raises(ValueError):
+        g.make_move("e8e7")  # opponent's piece
     assert g.ply == 0
+
+
+def test_illegal_moves_are_rejected():
+    g = Game("4r1k1/8/8/8/8/8/4N3/4K3 w - - 0 1")
+    with pytest.raises(ValueError, match="illegal"):
+        g.make_move("e2c3")  # knight pinned to the king
+    with pytest.raises(ValueError, match="invalid"):
+        g.make_move("e2c")
+
+
+def test_legal_moves():
+    g = Game()
+    moves = g.legal_moves()
+    assert len(moves) == 20
+    assert "e2e4" in moves and "g1f3" in moves
+    g = Game("4k3/1P6/8/8/8/8/8/4K3 w - - 0 1")
+    assert {"b7b8q", "b7b8n", "b7b8r", "b7b8b"} <= set(g.legal_moves())
+
+
+def test_game_end():
+    g = Game()
+    for m in ["f2f3", "e7e5", "g2g4", "d8h4"]:  # fool's mate
+        g.make_move(m)
+    assert g.is_check() and g.is_checkmate() and not g.is_stalemate()
+    assert g.legal_moves() == []
+
+    g = Game("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1")
+    assert g.is_stalemate() and not g.is_check() and not g.is_checkmate()
+
+    assert Game("4k3/8/8/8/8/8/8/4KN2 w - - 0 1").is_insufficient_material()
+    assert not Game().is_insufficient_material()
 
 
 def test_equality_ignores_history():

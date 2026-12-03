@@ -6,8 +6,8 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::encode::{ENCODED_LEN, NUM_PLANES, encode, encode_into};
-use crate::game::{Game, Move, STARTING_FEN};
-use crate::types::{Color, Piece, PieceKind, Square};
+use crate::game::{Game, STARTING_FEN};
+use crate::types::{Color, Piece, Square};
 
 #[pyclass(name = "Game", module = "chess._core")]
 pub struct PyGame {
@@ -78,23 +78,16 @@ impl PyGame {
 
     // --- moves ---
 
-    /// Plays a move in UCI notation (e.g. `"e2e4"`, `"e7e8q"`). Legality is not checked.
+    /// Plays a legal move in UCI notation (e.g. `"e2e4"`, `"e7e8q"`, castling as `"e1g1"`).
+    /// Raises ValueError if the move is malformed or illegal.
     fn make_move(&mut self, uci: &str) -> PyResult<()> {
-        let mv = Move::parse_uci(uci).ok_or_else(|| PyValueError::new_err(format!("invalid UCI move: {uci:?}")))?;
-        // Reject what `Game::make_move` would panic on (panics abort the interpreter).
-        let board = self.inner.board();
-        let piece = board
-            .piece_at(mv.from)
-            .ok_or_else(|| PyValueError::new_err(format!("no piece on {}", mv.from)))?;
-        if piece.kind == PieceKind::King && mv.from.file().abs_diff(mv.to.file()) == 2 {
-            let corner = Square::from_file_rank(if mv.to.file() == 6 { 7 } else { 0 }, mv.from.rank())
-                .expect("file and rank are in range");
-            if board.piece_at(corner).is_none() {
-                return Err(PyValueError::new_err(format!("castling {uci} without a rook on {corner}")));
-            }
-        }
-        self.inner.make_move(mv);
+        self.inner.play_uci(uci).map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(())
+    }
+
+    /// Legal moves for the side to move in UCI notation.
+    fn legal_moves(&self) -> Vec<String> {
+        self.inner.legal_moves().iter().map(|m| m.to_string()).collect()
     }
 
     /// Takes back the last move and returns it in UCI notation, or None at the start.
@@ -105,6 +98,26 @@ impl PyGame {
     /// Moves played so far in UCI notation, oldest first.
     fn moves(&self) -> Vec<String> {
         self.inner.moves().map(|m| m.to_string()).collect()
+    }
+
+    // --- game end ---
+
+    /// True if the side to move is in check.
+    fn is_check(&self) -> bool {
+        self.inner.in_check()
+    }
+
+    fn is_checkmate(&self) -> bool {
+        self.inner.is_checkmate()
+    }
+
+    fn is_stalemate(&self) -> bool {
+        self.inner.is_stalemate()
+    }
+
+    /// Neither side has enough material to ever checkmate.
+    fn is_insufficient_material(&self) -> bool {
+        self.inner.is_insufficient_material()
     }
 
     // --- draws ---

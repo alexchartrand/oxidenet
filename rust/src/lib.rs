@@ -6,6 +6,8 @@ pub mod encode;
 pub mod game;
 pub mod types;
 pub mod zobrist;
+mod magic;
+pub mod move_generator;
 mod python;
 
 use pyo3::prelude::*;

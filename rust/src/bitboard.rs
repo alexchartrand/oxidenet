@@ -19,6 +19,39 @@ impl Bitboard {
         Self(1u64 << sq.index())
     }
 
+    /// Bitboard with every listed square set. Usable in `const` items.
+    pub const fn from_squares(squares: &[Square]) -> Self {
+        let mut bits = 0u64;
+        let mut i = 0;
+        // `for` loops aren't allowed in const fn yet, hence `while`.
+        while i < squares.len() {
+            bits |= 1u64 << squares[i].index();
+            i += 1;
+        }
+        Self(bits)
+    }
+
+    /// Union of all listed bitboards. Usable in `const` items, where `|` is not.
+    pub const fn union(boards: &[Bitboard]) -> Self {
+        let mut bits = 0u64;
+        let mut i = 0;
+        while i < boards.len() {
+            bits |= boards[i].0;
+            i += 1;
+        }
+        Self(bits)
+    }
+
+    /// All squares on `rank` (0 = rank 1).
+    pub const fn rank(rank: u8) -> Self {
+        Self(Self::RANK_1.0 << (8 * rank))
+    }
+
+    /// All squares on `file` (0 = a-file).
+    pub const fn file(file: u8) -> Self {
+        Self(Self::FILE_A.0 << file)
+    }
+
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
@@ -71,6 +104,22 @@ impl Bitboard {
 
     pub const fn west(self) -> Self {
         Self((self.0 >> 1) & !Self::FILE_H.0)
+    }
+
+    pub const fn north_west(self) -> Self {
+        Self((self.0 << 7) & !Self::FILE_H.0)
+    }
+
+    pub const fn north_east(self) -> Self {
+        Self((self.0 << 9) & !Self::FILE_A.0)
+    }
+
+    pub const fn south_west(self) -> Self {
+        Self((self.0 >> 9) & !Self::FILE_H.0)
+    }
+
+    pub const fn south_east(self) -> Self {
+        Self((self.0 >> 7) & !Self::FILE_A.0)
     }
 }
 
@@ -147,6 +196,14 @@ impl fmt::Debug for Bitboard {
 mod tests {
     use super::*;
 
+    #[test]
+    fn from_squares_sets_each_square() {
+        let bb = Bitboard::from_squares(&[Square::A1, Square::C2, Square::D3]);
+        assert_eq!(bb.count(), 3);
+        assert!(bb.contains(Square::A1) && bb.contains(Square::C2) && bb.contains(Square::D3));
+        assert_eq!(Bitboard::from_squares(&[]), Bitboard::EMPTY);
+    }
+
     fn sq(s: &str) -> Square {
         Square::parse(s).unwrap()
     }
@@ -176,5 +233,16 @@ mod tests {
         assert!(bb.contains(sq("d4")));
         bb.clear(sq("d4"));
         assert!(bb.is_empty());
+    }
+
+    #[test]
+    fn diagonal_shifts() {
+        let b2 = Bitboard(1 << 9);
+        assert_eq!(b2.north_west(), Bitboard(1 << 16)); // a3
+        assert_eq!(b2.north_east(), Bitboard(1 << 18)); // c3
+        assert_eq!(b2.south_west(), Bitboard(1 << 0));  // a1
+        assert_eq!(b2.south_east(), Bitboard(1 << 2));  // c1
+        assert!(Bitboard::FILE_A.north_west().is_empty());
+        assert!(Bitboard::FILE_H.north_east().is_empty());
     }
 }

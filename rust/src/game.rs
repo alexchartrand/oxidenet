@@ -5,7 +5,9 @@
 
 use std::fmt;
 
+use crate::bitboard::Bitboard;
 use crate::board::Board;
+use crate::move_generator::{MoveList, MOVE_GEN};
 use crate::types::{Color, Piece, PieceKind, Square};
 use crate::zobrist::ZOBRIST;
 
@@ -55,47 +57,156 @@ impl std::error::Error for FenError {}
 // Moves
 // ---------------------------------------------------------------------------
 
-/// A move in from/to form. Castling is encoded as the king moving two files;
-/// en passant and double pushes are inferred from the position.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Move {
-    pub from: Square,
-    pub to: Square,
-    pub promotion: Option<PieceKind>,
-}
+/// A move packed into 16 bits: from-square (bits 0–5), to-square (6–11) and
+/// a 4-bit flag (12–15) saying what kind of move it is, so making it never
+/// has to inspect the board to tell castling, en passant or a double push
+/// apart from an ordinary move.
+///
+/// Castling is encoded as the king moving two files. Moves are produced by
+/// the move generator or by [`Game::parse_uci`], which fills in the flag.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Move(u16);
 
 impl Move {
-    pub const fn new(from: Square, to: Square) -> Self {
-        Self { from, to, promotion: None }
+    // Flags (the standard "from-to-flags" layout). Bit 2 marks a capture,
+    // bit 3 a promotion; for promotions the low two bits pick the piece.
+    pub const QUIET: u16 = 0;
+    pub const DOUBLE_PUSH: u16 = 1;
+    pub const KING_CASTLE: u16 = 2;
+    pub const QUEEN_CASTLE: u16 = 3;
+    pub const CAPTURE: u16 = 4;
+    pub const EN_PASSANT: u16 = 5;
+    pub const PROMOTION: u16 = 8;
+    pub const PROMOTION_CAPTURE: u16 = 12;
+
+    /// The null move (a1a1, quiet). Placeholder only; never playable.
+    pub const NULL: Self = Self(0);
+
+    pub const fn new(from: Square, to: Square, flag: u16) -> Self {
+        debug_assert!(flag < 16 && flag != 6 && flag != 7);
+        Self(from.index() as u16 | (to.index() as u16) << 6 | flag << 12)
     }
 
-    /// Parses UCI notation, e.g. `"e2e4"` or `"e7e8q"`.
-    pub fn parse_uci(s: &str) -> Option<Self> {
-        let from = Square::parse(s.get(0..2)?)?;
-        let to = Square::parse(s.get(2..4)?)?;
-        let promotion = match s.get(4..) {
-            Some("") => None,
-            Some(p) => Some(match p {
-                "n" => PieceKind::Knight,
-                "b" => PieceKind::Bishop,
-                "r" => PieceKind::Rook,
-                "q" => PieceKind::Queen,
-                _ => return None,
-            }),
-            None => return None,
+    /// A promotion to `kind` (knight, bishop, rook or queen).
+    pub const fn promotion(from: Square, to: Square, kind: PieceKind, capture: bool) -> Self {
+        let piece = match kind {
+            PieceKind::Knight => 0,
+            PieceKind::Bishop => 1,
+            PieceKind::Rook => 2,
+            PieceKind::Queen => 3,
+            _ => panic!("promotion to a pawn or king"),
         };
-        Some(Self { from, to, promotion })
+        let base = if capture { Self::PROMOTION_CAPTURE } else { Self::PROMOTION };
+        Self::new(from, to, base | piece)
+    }
+
+    #[inline]
+    pub const fn from(self) -> Square {
+        Square::new_unchecked((self.0 & 0x3F) as u8)
+    }
+
+    #[inline]
+    pub const fn to(self) -> Square {
+        Square::new_unchecked((self.0 >> 6 & 0x3F) as u8)
+    }
+
+    #[inline]
+    pub const fn flag(self) -> u16 {
+        self.0 >> 12
+    }
+
+    /// The raw 16-bit encoding.
+    #[inline]
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
+    /// Captures, including en passant and capturing promotions.
+    #[inline]
+    pub const fn is_capture(self) -> bool {
+        self.flag() & Self::CAPTURE != 0
+    }
+
+    #[inline]
+    pub const fn is_en_passant(self) -> bool {
+        self.flag() == Self::EN_PASSANT
+    }
+
+    #[inline]
+    pub const fn is_double_push(self) -> bool {
+        self.flag() == Self::DOUBLE_PUSH
+    }
+
+    #[inline]
+    pub const fn is_castle(self) -> bool {
+        matches!(self.flag(), Self::KING_CASTLE | Self::QUEEN_CASTLE)
+    }
+
+    /// The piece promoted to, if this is a promotion.
+    #[inline]
+    pub const fn promotion_piece(self) -> Option<PieceKind> {
+        if self.flag() & Self::PROMOTION == 0 {
+            return None;
+        }
+        Some(match self.flag() & 3 {
+            0 => PieceKind::Knight,
+            1 => PieceKind::Bishop,
+            2 => PieceKind::Rook,
+            _ => PieceKind::Queen,
+        })
     }
 }
 
 impl fmt::Display for Move {
+    /// UCI notation, e.g. `e2e4` or `e7e8q`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}{}", self.from, self.to)?;
-        if let Some(p) = self.promotion {
+        write!(f, "{}{}", self.from(), self.to())?;
+        if let Some(p) = self.promotion_piece() {
             write!(f, "{}", p.char())?;
         }
         Ok(())
     }
+}
+
+impl fmt::Debug for Move {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Move({self}, flag {})", self.flag())
+    }
+}
+
+/// Why a UCI string couldn't be played in a position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MoveError {
+    /// Not of the form `e2e4` / `e7e8q`.
+    Malformed(String),
+    /// Well-formed, but not a legal move in the position.
+    Illegal(String),
+}
+
+impl fmt::Display for MoveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MoveError::Malformed(s) => write!(f, "invalid UCI move: {s:?}"),
+            MoveError::Illegal(s) => write!(f, "illegal move: {s:?}"),
+        }
+    }
+}
+
+impl std::error::Error for MoveError {}
+
+/// Splits UCI notation into from, to and promotion piece, without a position.
+fn parse_uci_parts(s: &str) -> Option<(Square, Square, Option<PieceKind>)> {
+    let from = Square::parse(s.get(0..2)?)?;
+    let to = Square::parse(s.get(2..4)?)?;
+    let promotion = match s.get(4..)? {
+        "" => None,
+        "n" => Some(PieceKind::Knight),
+        "b" => Some(PieceKind::Bishop),
+        "r" => Some(PieceKind::Rook),
+        "q" => Some(PieceKind::Queen),
+        _ => return None,
+    };
+    Some((from, to, promotion))
 }
 
 // ---------------------------------------------------------------------------
@@ -113,6 +224,13 @@ const CASTLING_KEEP: [u8; 64] = {
     t[63] = !castling::BLACK_KINGSIDE & 0b1111; // h8
     t
 };
+
+/// Rook (from, to) squares for a castling move.
+fn castling_rook_squares(mv: Move) -> (Square, Square) {
+    let rank = mv.from().rank() * 8;
+    let (from_file, to_file) = if mv.flag() == Move::KING_CASTLE { (7, 5) } else { (0, 3) };
+    (Square::new_unchecked(rank + from_file), Square::new_unchecked(rank + to_file))
+}
 
 /// Position state beyond piece placement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -302,74 +420,149 @@ impl Game {
         self.history.iter().map(|u| u.mv)
     }
 
+    /// Enemy pieces giving check to the side to move (0, 1 or 2 of them).
+    pub fn checkers(&self) -> Bitboard {
+        let us = self.state.side_to_move;
+        let king = self.board.king_square(us);
+        MOVE_GEN.attackers_to(&self.board, king, self.board.occupied())
+            & self.board.by_color(us.opposite())
+    }
+
+    /// Legal moves for the side to move.
+    pub fn legal_moves(&self) -> MoveList {
+        let mut list = MoveList::new();
+        MOVE_GEN.legal_moves(&self.board, &self.state, &mut list);
+        list
+    }
+
+    /// Pseudo-legal moves for the side to move: they may leave the mover's
+    /// king in check. See [`crate::move_generator::MoveGenerator::pseudo_legal_moves`].
+    pub fn pseudo_legal_moves(&self) -> MoveList {
+        let mut list = MoveList::new();
+        MOVE_GEN.pseudo_legal_moves(&self.board, &self.state, &mut list);
+        list
+    }
+
+    /// Whether the side to move is in check.
+    pub fn in_check(&self) -> bool {
+        !self.checkers().is_empty()
+    }
+
+    /// Finds the legal move written in UCI notation (`e2e4`, `e7e8q`,
+    /// castling as `e1g1`), with its flag filled in from the position.
+    pub fn parse_uci(&self, uci: &str) -> Result<Move, MoveError> {
+        let (from, to, promotion) =
+            parse_uci_parts(uci).ok_or_else(|| MoveError::Malformed(uci.to_string()))?;
+        self.legal_moves()
+            .iter()
+            .copied()
+            .find(|m| m.from() == from && m.to() == to && m.promotion_piece() == promotion)
+            .ok_or_else(|| MoveError::Illegal(uci.to_string()))
+    }
+
+    /// Parses and plays a UCI move, rejecting illegal ones.
+    pub fn play_uci(&mut self, uci: &str) -> Result<Move, MoveError> {
+        let mv = self.parse_uci(uci)?;
+        self.make_move(mv);
+        Ok(mv)
+    }
+
+    /// The side to move is in check and has no legal move.
+    pub fn is_checkmate(&self) -> bool {
+        self.in_check() && self.legal_moves().is_empty()
+    }
+
+    /// The side to move is not in check but has no legal move.
+    pub fn is_stalemate(&self) -> bool {
+        !self.in_check() && self.legal_moves().is_empty()
+    }
+
+    /// Neither side can ever checkmate: no pawns, rooks or queens, and either
+    /// at most one minor piece in total, or only bishops all on the same
+    /// square color (any number, either side).
+    pub fn is_insufficient_material(&self) -> bool {
+        let b = &self.board;
+        let both = |kind| b.pieces(Color::White, kind) | b.pieces(Color::Black, kind);
+        let heavy = both(PieceKind::Pawn) | both(PieceKind::Rook) | both(PieceKind::Queen);
+        if !heavy.is_empty() {
+            return false;
+        }
+        let knights = both(PieceKind::Knight);
+        let bishops = both(PieceKind::Bishop);
+        if (knights | bishops).count() <= 1 {
+            return true;
+        }
+        const DARK_SQUARES: Bitboard = Bitboard(0xAA55_AA55_AA55_AA55);
+        knights.is_empty()
+            && ((bishops & DARK_SQUARES).is_empty() || (bishops & !DARK_SQUARES).is_empty())
+    }
+
     pub fn ply(&self) -> usize {
         self.history.len()
     }
 
     /// Plays `mv`, updating the board and the Zobrist key incrementally.
     ///
-    /// Legality is *not* checked; the only requirement is that `mv.from`
-    /// holds a piece.
+    /// The move is trusted: it should come from [`Self::legal_moves`] or
+    /// [`Self::parse_uci`] in this position. Its flag decides captures,
+    /// castling, en passant and promotion without inspecting the board.
     ///
     /// # Panics
-    /// If `mv.from` is empty, or a castling move has no rook in the corner.
+    /// If `mv.from()` is empty, or a castling move has no rook in the corner.
     pub fn make_move(&mut self, mv: Move) {
         let z = &ZOBRIST;
-        let piece = self.board.piece_at(mv.from).expect("make_move: no piece on from-square");
+        let (from, to) = (mv.from(), mv.to());
+        let piece = self.board.piece_at(from).expect("make_move: no piece on from-square");
         let us = piece.color;
         let old = self.state;
-        let old_castling = old.castling;
-        let old_ep = old.ep_square;
 
         let mut undo = Undo { mv, captured: None, state: old, key: self.key };
 
         // Strip the state-dependent parts of the key; re-added at the end.
-        self.key ^= z.castling(old_castling);
-        if let Some(ep) = old_ep {
+        self.key ^= z.castling(old.castling);
+        if let Some(ep) = old.ep_square {
             self.key ^= z.ep_file(ep.file());
         }
 
         // Capture (the victim sits beside `to` for en passant).
-        let is_pawn = piece.kind == PieceKind::Pawn;
-        let capture_sq = if is_pawn && Some(mv.to) == old_ep && mv.from.file() != mv.to.file() {
-            Square::new_unchecked(mv.from.rank() * 8 + mv.to.file())
-        } else {
-            mv.to
-        };
-        if let Some(victim) = self.take(capture_sq) {
+        if mv.is_capture() {
+            let capture_sq = if mv.is_en_passant() {
+                Square::new_unchecked(from.rank() * 8 + to.file())
+            } else {
+                to
+            };
+            let victim = self.take(capture_sq).expect("make_move: capture of an empty square");
             undo.captured = Some((victim, capture_sq));
         }
 
         // Move (and possibly promote) the piece.
-        self.take(mv.from);
-        let placed = match mv.promotion {
+        self.take(from);
+        let placed = match mv.promotion_piece() {
             Some(kind) => Piece { color: us, kind },
             None => piece,
         };
-        self.place(placed, mv.to);
+        self.place(placed, to);
 
         // Castling: bring the rook across.
-        if piece.kind == PieceKind::King && mv.from.file().abs_diff(mv.to.file()) == 2 {
-            let rank = mv.from.rank() * 8;
-            let (rook_from, rook_to) = if mv.to.file() == 6 { (7, 5) } else { (0, 3) };
-            let rook = self
-                .take(Square::new_unchecked(rank + rook_from))
-                .expect("make_move: castling without a rook");
-            self.place(rook, Square::new_unchecked(rank + rook_to));
+        if mv.is_castle() {
+            let (rook_from, rook_to) = castling_rook_squares(mv);
+            let rook = self.take(rook_from).expect("make_move: castling without a rook");
+            self.place(rook, rook_to);
         }
 
         // New state.
-        let new_castling = old_castling
-            & CASTLING_KEEP[mv.from.index() as usize]
-            & CASTLING_KEEP[mv.to.index() as usize];
-        let new_ep = (is_pawn && mv.from.rank().abs_diff(mv.to.rank()) == 2)
-            .then(|| Square::new_unchecked((mv.from.index() + mv.to.index()) / 2));
+        let new_castling = old.castling
+            & CASTLING_KEEP[from.index() as usize]
+            & CASTLING_KEEP[to.index() as usize];
+        let new_ep = mv
+            .is_double_push()
+            .then(|| Square::new_unchecked((from.index() + to.index()) / 2));
 
         self.state = State {
             side_to_move: us.opposite(),
             castling: new_castling,
             ep_square: new_ep,
-            halfmove_clock: if is_pawn || undo.captured.is_some() {
+            halfmove_clock: if piece.kind == PieceKind::Pawn || mv.is_capture() {
                 0
             } else {
                 old.halfmove_clock.saturating_add(1)
@@ -395,19 +588,18 @@ impl Game {
         let mv = undo.mv;
         let b = &mut self.board;
 
-        let moved = b.remove(mv.to).expect("unmake_move: to-square empty");
-        let original = if mv.promotion.is_some() {
+        let moved = b.remove(mv.to()).expect("unmake_move: to-square empty");
+        let original = if mv.promotion_piece().is_some() {
             Piece { color: moved.color, kind: PieceKind::Pawn }
         } else {
             moved
         };
-        b.put(original, mv.from);
+        b.put(original, mv.from());
 
-        if original.kind == PieceKind::King && mv.from.file().abs_diff(mv.to.file()) == 2 {
-            let rank = mv.from.rank() * 8;
-            let (rook_from, rook_to) = if mv.to.file() == 6 { (7, 5) } else { (0, 3) };
-            let rook = b.remove(Square::new_unchecked(rank + rook_to)).expect("unmake_move: rook missing");
-            b.put(rook, Square::new_unchecked(rank + rook_from));
+        if mv.is_castle() {
+            let (rook_from, rook_to) = castling_rook_squares(mv);
+            let rook = b.remove(rook_to).expect("unmake_move: rook missing");
+            b.put(rook, rook_from);
         }
 
         if let Some((victim, sq)) = undo.captured {
@@ -458,7 +650,7 @@ mod tests {
 
     fn play(game: &mut Game, moves: &str) {
         for m in moves.split_whitespace() {
-            game.make_move(Move::parse_uci(m).unwrap());
+            game.play_uci(m).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(game.key(), ZOBRIST.hash(game.board(), game.state()), "key drift after {m}");
         }
     }
@@ -468,14 +660,14 @@ mod tests {
         // Captures, en passant, double pushes.
         let mut g = Game::new();
         play(&mut g, "e2e4 d7d5 e4d5 c7c5 d5c6 b8c6 g1f3 e7e5");
-        // Castling both ways and a promotion.
-        let mut g2 = Game::from_fen("r3k2r/1P6/8/8/8/8/6p1/R3K2R w KQkq - 0 1").unwrap();
-        play(&mut g2, "e1g1 e8c8 b7b8q g2f1n a1a8");
+        // Castling both ways, capturing promotions for both sides, a king capture.
+        let mut g2 = Game::from_fen("r3k2r/6P1/8/8/8/8/1p6/R3K2R w KQkq - 0 1").unwrap();
+        play(&mut g2, "e1g1 e8c8 g7h8q b2a1n h8d8 c8d8");
         assert_eq!(g2.castling_rights(), 0);
 
         for (game, fen) in [
             (&mut g, STARTING_FEN),
-            (&mut g2, "r3k2r/1P6/8/8/8/8/6p1/R3K2R w KQkq - 0 1"),
+            (&mut g2, "r3k2r/6P1/8/8/8/8/1p6/R3K2R w KQkq - 0 1"),
         ] {
             while game.unmake_move().is_some() {
                 assert_eq!(game.key(), ZOBRIST.hash(game.board(), game.state()));
@@ -552,12 +744,101 @@ mod tests {
     }
 
     #[test]
-    fn uci_round_trip() {
-        for s in ["e2e4", "e7e8q", "a2a1n"] {
-            assert_eq!(Move::parse_uci(s).unwrap().to_string(), s);
+    fn checkers() {
+        let g = Game::new();
+        assert!(!g.in_check());
+
+        // Scholar's mate: queen on f7 checks, protected by the c4 bishop.
+        let mut g = Game::new();
+        play(&mut g, "e2e4 e7e5 f1c4 b8c6 d1h5 g8f6 h5f7");
+        assert_eq!(g.checkers(), Bitboard::from_square(Square::F7));
+
+        // Double check: knight d6 and rook e1 against the e8 king.
+        let g = Game::from_fen("4k3/8/3N4/8/8/8/8/4R1K1 b - - 0 1").unwrap();
+        assert_eq!(g.checkers(), Bitboard::from_squares(&[Square::D6, Square::E1]));
+
+        // Pawn check, and checks only count against the side to move.
+        let g = Game::from_fen("8/8/8/3k4/4P3/8/8/4K3 b - - 0 1").unwrap();
+        assert_eq!(g.checkers(), Bitboard::from_square(Square::E4));
+        let g = Game::from_fen("8/8/8/3k4/4P3/8/8/4K3 w - - 0 1").unwrap();
+        assert!(!g.in_check());
+    }
+
+    #[test]
+    fn move_encoding() {
+        let m = Move::new(Square::E2, Square::E4, Move::DOUBLE_PUSH);
+        assert_eq!((m.from(), m.to()), (Square::E2, Square::E4));
+        assert!(m.is_double_push() && !m.is_capture() && m.promotion_piece().is_none());
+        assert_eq!(std::mem::size_of::<Move>(), 2);
+
+        for kind in [PieceKind::Knight, PieceKind::Bishop, PieceKind::Rook, PieceKind::Queen] {
+            for capture in [false, true] {
+                let m = Move::promotion(Square::B7, Square::A8, kind, capture);
+                assert_eq!(m.promotion_piece(), Some(kind));
+                assert_eq!(m.is_capture(), capture);
+                assert_eq!((m.from(), m.to()), (Square::B7, Square::A8));
+            }
         }
-        for s in ["", "e2", "e2e9", "e7e8k", "e7e8qq"] {
-            assert!(Move::parse_uci(s).is_none(), "accepted {s:?}");
+        let ep = Move::new(Square::E5, Square::D6, Move::EN_PASSANT);
+        assert!(ep.is_capture() && ep.is_en_passant() && !ep.is_castle());
+        assert!(Move::new(Square::E1, Square::C1, Move::QUEEN_CASTLE).is_castle());
+    }
+
+    #[test]
+    fn parse_uci_fills_in_flags() {
+        let g = Game::from_fen("r3k2r/1P6/8/3pP3/8/8/8/R3K2R w KQkq d6 0 1").unwrap();
+        assert_eq!(g.parse_uci("e1g1").unwrap().flag(), Move::KING_CASTLE);
+        assert_eq!(g.parse_uci("e1c1").unwrap().flag(), Move::QUEEN_CASTLE);
+        assert_eq!(g.parse_uci("e5d6").unwrap().flag(), Move::EN_PASSANT);
+        assert_eq!(g.parse_uci("b7a8q").unwrap().flag(), Move::PROMOTION_CAPTURE | 3);
+        assert_eq!(g.parse_uci("b7b8n").unwrap().flag(), Move::PROMOTION);
+        assert_eq!(g.parse_uci("a1a8").unwrap().flag(), Move::CAPTURE);
+        assert_eq!(g.parse_uci("e5e6").unwrap().flag(), Move::QUIET);
+    }
+
+    #[test]
+    fn uci_round_trip() {
+        let g = Game::from_fen("r3k2r/1P6/8/3pP3/8/8/8/R3K2R w KQkq d6 0 1").unwrap();
+        for &mv in &g.legal_moves() {
+            assert_eq!(g.parse_uci(&mv.to_string()), Ok(mv));
+        }
+        for s in ["", "e2", "e2e9", "e7e8k", "e7e8qq", "b7b8"] {
+            let err = g.parse_uci(s).unwrap_err();
+            let expected_illegal = s == "b7b8"; // well-formed, but a promotion piece is required
+            assert_eq!(matches!(err, MoveError::Illegal(_)), expected_illegal, "{s:?}");
+        }
+        assert!(matches!(g.parse_uci("a2a3"), Err(MoveError::Illegal(_)))); // empty square
+        assert!(matches!(g.parse_uci("e8e7"), Err(MoveError::Illegal(_)))); // not our piece
+    }
+
+    #[test]
+    fn checkmate_and_stalemate() {
+        let mut g = Game::new();
+        play(&mut g, "f2f3 e7e5 g2g4 d8h4"); // fool's mate
+        assert!(g.is_checkmate() && !g.is_stalemate());
+
+        let g = Game::from_fen("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1").unwrap();
+        assert!(g.is_stalemate() && !g.is_checkmate());
+
+        let g = Game::new();
+        assert!(!g.is_checkmate() && !g.is_stalemate());
+    }
+
+    #[test]
+    fn insufficient_material() {
+        for (fen, expected) in [
+            ("4k3/8/8/8/8/8/8/4K3 w - - 0 1", true),     // K v K
+            ("4k3/8/8/8/8/8/8/4KN2 w - - 0 1", true),    // K+N v K
+            ("4k3/8/8/8/8/8/8/4KB2 w - - 0 1", true),    // K+B v K
+            ("4kb2/8/8/8/8/8/8/2B1K3 w - - 0 1", true),  // bishops on same color (c1, f8)
+            ("4k1b1/8/8/8/8/8/8/2B1K3 w - - 0 1", false), // opposite colors (c1, g8)
+            ("4k3/8/8/8/8/8/8/3NKN2 w - - 0 1", false),  // two knights
+            ("4kn2/8/8/8/8/8/8/4KB2 w - - 0 1", false),  // knight v bishop
+            ("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1", false),  // pawn
+            ("4k3/8/8/8/8/8/8/R3K3 w - - 0 1", false),   // rook
+        ] {
+            let g = Game::from_fen(fen).unwrap();
+            assert_eq!(g.is_insufficient_material(), expected, "{fen}");
         }
     }
 }
