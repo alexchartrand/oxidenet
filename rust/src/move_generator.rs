@@ -844,20 +844,6 @@ mod tests {
         v
     }
 
-    fn perft(g: &mut Game, depth: u32) -> u64 {
-        let moves = g.legal_moves();
-        if depth == 1 {
-            return moves.len() as u64;
-        }
-        let mut nodes = 0;
-        for &mv in &moves {
-            g.make_move(mv);
-            nodes += perft(g, depth - 1);
-            g.unmake_move();
-        }
-        nodes
-    }
-
     /// Asserts that `mv`'s flag agrees with what the board says it is.
     fn check_flag(g: &Game, mv: Move) {
         let b = g.board();
@@ -908,7 +894,7 @@ mod tests {
         let mut g = game(fen);
         for (i, &nodes) in expected.iter().enumerate() {
             let depth = i as u32 + 1;
-            assert_eq!(perft(&mut g, depth), nodes, "{fen} depth {depth}");
+            assert_eq!(g.perft(depth), nodes, "{fen} depth {depth}");
         }
     }
 

@@ -48,4 +48,4 @@ Python ↔ Rust boundary once per move. Items are ordered by expected payoff.
   and promotion are explicit instead of inferred in `make_move`.
 - [x] `perft` tests against the standard positions (deep runs:
   `cargo test --release -- --ignored`).
-- [ ] `criterion` benchmark for speed tracking (perft and move generation).
+- [x] `criterion` benchmark for speed tracking: `cd rust && cargo bench` (`benches/movegen.rs`).

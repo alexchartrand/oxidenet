@@ -467,6 +467,27 @@ impl Game {
         Ok(mv)
     }
 
+    /// Counts the leaf positions reached by playing every legal move
+    /// sequence of length `depth` (perft). Used to verify the move generator
+    /// against known counts and to benchmark it. The last ply is counted
+    /// from the move list without making the moves ("bulk counting").
+    pub fn perft(&mut self, depth: u32) -> u64 {
+        if depth == 0 {
+            return 1;
+        }
+        let moves = self.legal_moves();
+        if depth == 1 {
+            return moves.len() as u64;
+        }
+        let mut nodes = 0;
+        for &mv in &moves {
+            self.make_move(mv);
+            nodes += self.perft(depth - 1);
+            self.unmake_move();
+        }
+        nodes
+    }
+
     /// The side to move is in check and has no legal move.
     pub fn is_checkmate(&self) -> bool {
         self.in_check() && self.legal_moves().is_empty()
