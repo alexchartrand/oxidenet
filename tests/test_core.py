@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from chess.game import NUM_PLANES, STARTING_FEN, Game, encode_batch
+from oxidenet.game import NUM_PLANES, STARTING_FEN, Game, encode_batch
 
 
 def test_startpos():

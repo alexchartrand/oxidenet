@@ -11,7 +11,7 @@ from pydantic import BaseModel, ValidationError
 from .exceptions import ChessComHTTPError, NotFoundError, RateLimitError, ResponseValidationError
 
 BASE_URL = "https://api.chess.com/pub"
-DEFAULT_USER_AGENT = "my-chess-tool/0.1"
+DEFAULT_USER_AGENT = "oxidenet/0.1"
 
 
 class Transport:

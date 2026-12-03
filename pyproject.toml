@@ -1,7 +1,7 @@
 [project]
-name = "chess"
+name = "oxidenet"
 version = "0.1.0"
-description = "Add your description here"
+description = "OxideNET: a deep learning chess engine with a Rust bitboard core"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
@@ -17,17 +17,17 @@ dev = [
 ]
 
 [project.scripts]
-chess = "chess:main"
+oxidenet = "oxidenet:main"
 
 [build-system]
 requires = ["maturin>=1.16,<2"]
 build-backend = "maturin"
 
 [tool.maturin]
-# Rust crate lives in rust/, Python package in src/chess; extension installs as chess._core.
+# Rust crate lives in rust/, Python package in src/oxidenet; extension installs as oxidenet._core.
 manifest-path = "rust/Cargo.toml"
 python-source = "src"
-module-name = "chess._core"
+module-name = "oxidenet._core"
 
 [tool.uv]
 # Rebuild the extension on `uv run`/`uv sync` when Rust sources change.

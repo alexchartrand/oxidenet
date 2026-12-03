@@ -9,7 +9,7 @@ use crate::encode::{ENCODED_LEN, NUM_PLANES, encode, encode_into};
 use crate::game::{Game, STARTING_FEN};
 use crate::types::{Color, Piece, Square};
 
-#[pyclass(name = "Game", module = "chess._core")]
+#[pyclass(name = "Game", module = "oxidenet._core")]
 pub struct PyGame {
     inner: Game,
 }

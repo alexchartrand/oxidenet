@@ -1,4 +1,4 @@
-"""Demo: ``uv run python -m chess.chesscom [username]``."""
+"""Demo: ``uv run python -m oxidenet.chesscom [username]``."""
 
 import sys
 

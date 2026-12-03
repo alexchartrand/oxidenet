@@ -67,15 +67,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
-name = "chess-core"
-version = "0.1.0"
-dependencies = [
- "criterion",
- "numpy",
- "pyo3",
-]
-
-[[package]]
 name = "ciborium"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -363,6 +354,15 @@ name = "oorandom"
 version = "11.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
+
+[[package]]
+name = "oxidenet-core"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "numpy",
+ "pyo3",
+]
 
 [[package]]
 name = "page_size"

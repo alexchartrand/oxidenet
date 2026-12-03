@@ -1,4 +1,4 @@
-//! Bitboard chess core, exposed to Python as `chess._core`.
+//! Bitboard chess core, exposed to Python as `oxidenet._core`.
 
 pub mod bitboard;
 pub mod board;

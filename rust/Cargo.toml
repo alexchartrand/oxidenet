@@ -1,11 +1,11 @@
 [package]
-name = "chess-core"
+name = "oxidenet-core"
 version = "0.1.0"
 edition = "2024"
 publish = false
 
 [lib]
-# The Python extension is imported as `chess._core`.
+# The Python extension is imported as `oxidenet._core`.
 name = "_core"
 # cdylib for the Python extension, rlib so `cargo test` works.
 crate-type = ["cdylib", "rlib"]
