@@ -1,16 +1,40 @@
+"""Endpoint groups exposed on ChessComClient (``api.players``, ``api.games``)."""
+
 from __future__ import annotations
 
 from collections.abc import Iterator
 
-from ..models import ArchiveMonth, Game, GameToMove, OngoingGame
-from ..models.game import (
+from .models import ArchiveMonth, Game, GameToMove, OngoingGame, PlayerProfile, PlayerStats
+from .models.game import (
     ArchivesResponse,
     GamesToMoveResponse,
     MonthlyGamesResponse,
     OngoingGamesResponse,
 )
-from .base import Resource
+from .transport import Transport
 
+__all__ = ["GamesResource", "PlayersResource", "Resource"]
+
+
+class Resource:
+    """A group of related endpoints sharing one transport."""
+
+    def __init__(self, transport: Transport) -> None:
+        self._transport = transport
+
+    @staticmethod
+    def _player_path(username: str) -> str:
+        return f"/player/{username.strip().lower()}"
+
+
+class PlayersResource(Resource):
+    """``/player/{username}`` endpoints."""
+
+    def profile(self, username: str) -> PlayerProfile:
+        return self._transport.get_model(self._player_path(username), PlayerProfile)
+
+    def stats(self, username: str) -> PlayerStats:
+        return self._transport.get_model(f"{self._player_path(username)}/stats", PlayerStats)
 
 class GamesResource(Resource):
     """``/player/{username}/games...`` endpoints."""
