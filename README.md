@@ -18,6 +18,18 @@ uv run pytest
 cargo bench --manifest-path rust/Cargo.toml
 ```
 
+## GPU VM setup
+
+On a fresh Ubuntu VM with the NVIDIA driver installed (e.g. a Google Cloud Deep Learning VM):
+
+```sh
+git clone https://github.com/alexchartrand/oxidenet.git && cd oxidenet
+scripts/setup_vm.sh
+```
+
+It installs Rust, uv and the CUDA PyTorch environment. Then copy the training data from your
+machine, e.g. `gcloud compute scp output/otb.oxg <vm>:~/oxidenet/output/ --zone=<zone>`.
+
 ## Training
 
 ```sh
