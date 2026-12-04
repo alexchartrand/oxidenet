@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from oxidenet.game import NUM_PLANES, STARTING_FEN, Game, encode_batch
+from oxidenet.game import NUM_PLANES, POLICY_SIZE, STARTING_FEN, Game, encode_batch
 
 
 def test_startpos():
@@ -28,9 +28,26 @@ def test_encode():
     planes = Game().encode()
     assert planes.shape == (NUM_PLANES, 8, 8)
     assert planes.dtype == np.uint8
-    assert planes.sum() == 32
-    assert planes[0, 1].all()  # white pawns on rank 2
-    assert planes[11, 7, 4] == 1  # black king on e8
+    assert planes[:12].sum() == 32
+    assert planes[0, 1].all()  # our (white) pawns on rank 2
+    assert planes[11, 7, 4] == 1  # their (black) king on e8
+    assert planes[12:16].all()  # all castling rights
+    assert not planes[16:].any()  # no en passant, no repetition
+
+
+def test_encode_black_to_move_is_mirrored():
+    g = Game()
+    g.make_move("e2e4")
+    flipped = Game("rnbqkbnr/pppp1ppp/8/4p3/8/8/PPPPPPPP/RNBQKBNR w KQkq e6 0 1")
+    assert np.array_equal(g.encode(), flipped.encode())
+    assert sorted(g.legal_move_indices()) == sorted(flipped.legal_move_indices())
+
+
+def test_legal_mask():
+    g = Game("4k3/8/8/8/8/8/6p1/4K2R b - - 0 1")
+    mask = g.legal_mask()
+    assert mask.shape == (POLICY_SIZE,) and mask.dtype == np.bool_
+    assert sorted(np.flatnonzero(mask).tolist()) == sorted(g.legal_move_indices())
 
 
 def test_encode_batch():
@@ -38,7 +55,7 @@ def test_encode_batch():
     batch = encode_batch(games)
     assert batch.shape == (2, NUM_PLANES, 8, 8)
     assert np.array_equal(batch[0], games[0].encode())
-    assert batch[1].sum() == 2
+    assert batch[1].sum() == 2  # two kings, no castling rights
 
 
 def test_copy_is_independent():

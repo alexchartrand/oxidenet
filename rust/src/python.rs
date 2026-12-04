@@ -1,11 +1,11 @@
 //! PyO3 bindings. Python-facing API lives here; the core modules stay pure Rust.
 
-use numpy::ndarray::{Array1, Array3, Array4};
-use numpy::{IntoPyArray, PyArray1, PyArray3, PyArray4, PyReadonlyArray1};
+use numpy::ndarray::{Array1, Array2, Array3, Array4};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArray4, PyReadonlyArray1};
 use pyo3::exceptions::{PyIOError, PyIndexError, PyValueError};
 use pyo3::prelude::*;
 
-use crate::dataset::{Filter, Labels, POLICY_SIZE, PositionSet, policy_index};
+use crate::dataset::{Filter, Labels, POLICY_SIZE, PositionSet, legal_mask_into, policy_index};
 use crate::encode::{ENCODED_LEN, NUM_PLANES, encode, encode_into};
 use crate::gamefile::GameFile;
 use crate::game::{Game, STARTING_FEN};
@@ -93,9 +93,20 @@ impl PyGame {
     }
 
     /// Policy-head index (`0..POLICY_SIZE`) of each legal move, in the same order
-    /// as `legal_moves()`. Use it to mask the network's policy output.
+    /// as `legal_moves()`. Indices are relative to the side to move (mirrored for
+    /// black), matching `encode()`. Use them to mask the network's policy output;
+    /// the move for a chosen index is the `legal_moves()` entry at the same position.
     fn legal_move_indices(&self) -> Vec<u16> {
-        self.inner.legal_moves().iter().map(|&m| policy_index(m) as u16).collect()
+        let side = self.inner.side_to_move();
+        self.inner.legal_moves().iter().map(|&m| policy_index(m, side) as u16).collect()
+    }
+
+    /// `(POLICY_SIZE,)` bool array, True at the policy index of every legal move.
+    /// Set the other logits to -inf before the softmax.
+    fn legal_mask<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<bool>> {
+        let mut mask = vec![false; POLICY_SIZE];
+        legal_mask_into(&self.inner, &mut mask);
+        Array1::from_vec(mask).into_pyarray(py)
     }
 
     /// Takes back the last move and returns it in UCI notation, or None at the start.
@@ -160,9 +171,10 @@ impl PyGame {
         Ok(self.inner.board().piece_at(square_arg(square)?).map(Piece::to_fen_char))
     }
 
-    /// `(12, 8, 8)` uint8 array indexed `[plane, rank, file]`.
+    /// `(NUM_PLANES, 8, 8)` uint8 array indexed `[plane, rank, file]`, from the
+    /// side to move's point of view (mirrored and colors swapped for black).
     fn encode<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray3<u8>> {
-        Array3::from_shape_vec((NUM_PLANES, 8, 8), encode(self.inner.board()))
+        Array3::from_shape_vec((NUM_PLANES, 8, 8), encode(&self.inner))
             .expect("encode returns NUM_PLANES * 64 values")
             .into_pyarray(py)
     }
@@ -192,12 +204,12 @@ impl PyGame {
     }
 }
 
-/// Encodes the current positions of many games into one `(N, 12, 8, 8)` uint8 array.
+/// Encodes the current positions of many games into one `(N, NUM_PLANES, 8, 8)` uint8 array.
 #[pyfunction]
 fn encode_batch<'py>(py: Python<'py>, games: Vec<PyRef<'py, PyGame>>) -> Bound<'py, PyArray4<u8>> {
     let mut data = vec![0u8; games.len() * ENCODED_LEN];
     for (game, out) in games.iter().zip(data.chunks_exact_mut(ENCODED_LEN)) {
-        encode_into(game.inner.board(), out);
+        encode_into(&game.inner, out);
     }
     Array4::from_shape_vec((games.len(), NUM_PLANES, 8, 8), data)
         .expect("buffer sized to N * NUM_PLANES * 64")
@@ -212,9 +224,13 @@ pub struct PyPositionSet {
 
 type Batch<'py> = (
     Bound<'py, PyArray4<u8>>,
+    Bound<'py, PyArray2<bool>>,
     Bound<'py, PyArray1<u8>>,
     Bound<'py, PyArray1<i64>>,
     Bound<'py, PyArray1<i8>>,
+    Bound<'py, PyArray1<u16>>,
+    Bound<'py, PyArray1<u16>>,
+    Bound<'py, PyArray1<u8>>,
 );
 
 #[pymethods]
@@ -239,9 +255,12 @@ impl PyPositionSet {
 
     /// Builds the samples at `positions` (any order, repeats allowed), in parallel.
     ///
-    /// Returns `(planes, turn, policy, value)`: `(N, 12, 8, 8)` uint8, `(N,)` uint8
-    /// (1 = white to move), `(N,)` int64 policy index of the move played, and
-    /// `(N,)` int8 result for the side to move (1 win, 0 draw, -1 loss).
+    /// Returns `(planes, legal, turn, policy, value, mover_elo, opponent_elo, rule50)`:
+    /// `(N, NUM_PLANES, 8, 8)` uint8, `(N, POLICY_SIZE)` bool legal-move mask,
+    /// `(N,)` uint8 (1 = white to move), `(N,)` int64
+    /// policy index of the move played, `(N,)` int8 result for the side to move
+    /// (1 win, 0 draw, -1 loss), `(N,)` uint16 Elos (0 = unrated), and `(N,)` uint8
+    /// half-moves since the last capture or pawn move (capped at 255).
     fn get_batch<'py>(&self, py: Python<'py>, positions: PyReadonlyArray1<'py, u64>) -> PyResult<Batch<'py>> {
         let positions = positions.as_slice()?.to_vec();
         let len = self.inner.len();
@@ -250,16 +269,22 @@ impl PyPositionSet {
         }
         let n = positions.len();
         let mut planes = vec![0u8; n * ENCODED_LEN];
-        let mut labels = vec![Labels { turn: 0, policy: 0, value: 0 }; n];
-        py.detach(|| self.inner.sample_batch(&positions, &mut planes, &mut labels))
+        let mut legal = vec![false; n * POLICY_SIZE];
+        let mut labels = vec![Labels::default(); n];
+        py.detach(|| self.inner.sample_batch(&positions, &mut planes, &mut legal, &mut labels))
             .map_err(|e| PyIOError::new_err(e.to_string()))?;
 
         let planes = Array4::from_shape_vec((n, NUM_PLANES, 8, 8), planes).expect("sized to N * ENCODED_LEN");
+        let legal = Array2::from_shape_vec((n, POLICY_SIZE), legal).expect("sized to N * POLICY_SIZE");
         Ok((
             planes.into_pyarray(py),
+            legal.into_pyarray(py),
             Array1::from_iter(labels.iter().map(|l| l.turn)).into_pyarray(py),
             Array1::from_iter(labels.iter().map(|l| i64::from(l.policy))).into_pyarray(py),
             Array1::from_iter(labels.iter().map(|l| l.value)).into_pyarray(py),
+            Array1::from_iter(labels.iter().map(|l| l.mover_elo)).into_pyarray(py),
+            Array1::from_iter(labels.iter().map(|l| l.opponent_elo)).into_pyarray(py),
+            Array1::from_iter(labels.iter().map(|l| l.rule50)).into_pyarray(py),
         ))
     }
 }

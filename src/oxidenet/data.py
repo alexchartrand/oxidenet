@@ -13,6 +13,9 @@ the whole file in shuffled order without holding positions in memory.
         ds.set_epoch(epoch)
         for batch in loader:
             planes = batch["planes"].to(device, non_blocking=True).float()
+            legal = batch["legal"].to(device, non_blocking=True)
+            logits = model(planes).masked_fill(~legal, float("-inf"))
+            loss = F.cross_entropy(logits, batch["policy"].to(device))
             ...
 """
 
@@ -35,13 +38,23 @@ __all__ = ["Batch", "OxgDataset", "PositionSet", "iter_batches"]
 
 class Batch(NamedTuple):
     planes: NDArray[np.uint8]
-    """(N, 12, 8, 8) piece planes, white PNBRQK then black."""
+    """(N, NUM_PLANES, 8, 8) input planes from the side to move's point of view: our PNBRQK,
+    their PNBRQK, castling rights (ours K/Q, theirs K/Q), en passant square, repetition."""
+    legal: NDArray[np.bool_]
+    """(N, POLICY_SIZE) True at the policy index of every legal move. Mask the logits with it:
+    `logits.masked_fill(~legal, float("-inf"))` before the softmax / cross-entropy."""
     turn: NDArray[np.uint8]
     """(N,) 1 if white is to move."""
     policy: NDArray[np.int64]
-    """(N,) policy index of the move played (see POLICY_SIZE)."""
+    """(N,) policy index of the move played, relative to the side to move (see POLICY_SIZE)."""
     value: NDArray[np.int8]
     """(N,) game result for the side to move: 1 win, 0 draw, -1 loss."""
+    mover_elo: NDArray[np.uint16]
+    """(N,) Elo of the side to move, 0 if unrated."""
+    opponent_elo: NDArray[np.uint16]
+    """(N,) Elo of the opponent, 0 if unrated."""
+    rule50: NDArray[np.uint8]
+    """(N,) half-moves since the last capture or pawn move, capped at 255."""
 
 
 def iter_batches(
@@ -137,11 +150,16 @@ class OxgDataset(_iterable_dataset_base()):  # type: ignore[misc]
             num_shards=num_shards,
         )
         for b in batches:
+            # torch has no uint16 ops on most backends; widen the Elos.
             yield {
                 "planes": torch.from_numpy(b.planes),
+                "legal": torch.from_numpy(b.legal),
                 "turn": torch.from_numpy(b.turn),
                 "policy": torch.from_numpy(b.policy),
                 "value": torch.from_numpy(b.value),
+                "mover_elo": torch.from_numpy(b.mover_elo.astype(np.int16)),
+                "opponent_elo": torch.from_numpy(b.opponent_elo.astype(np.int16)),
+                "rule50": torch.from_numpy(b.rule50),
             }
 
     # PositionSet holds the whole file in memory and isn't picklable; reopen it

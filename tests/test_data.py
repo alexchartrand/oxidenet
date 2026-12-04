@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from oxidenet.data import PositionSet, iter_batches
-from oxidenet.game import POLICY_SIZE, Game
+from oxidenet.game import NUM_PLANES, POLICY_SIZE, Game
 
 
 def _move(frm: int, to: int, flag: int = 0) -> int:
@@ -48,18 +48,27 @@ def test_filters(oxg: Path) -> None:
 
 def test_get_batch_matches_replay(oxg: Path) -> None:
     ps = PositionSet(oxg, min_elo=1200)
-    planes, turn, policy, value = ps.get_batch(np.array([3, 0], dtype=np.uint64))
-    assert planes.shape == (2, 12, 8, 8) and planes.dtype == np.uint8
+    planes, legal, turn, policy, value, mover_elo, opponent_elo, rule50 = ps.get_batch(
+        np.array([3, 0], dtype=np.uint64)
+    )
+    assert legal.shape == (2, POLICY_SIZE) and legal.dtype == np.bool_
+    assert legal[np.arange(2), policy].all()  # the move played is always legal
+    assert planes.shape == (2, NUM_PLANES, 8, 8) and planes.dtype == np.uint8
     assert turn.tolist() == [0, 1]
     assert value.tolist() == [1, -1]  # black won
+    assert mover_elo.tolist() == opponent_elo.tolist() == [1500, 1500]
+    assert rule50.tolist() == [0, 0]
 
     g = Game()
     assert np.array_equal(planes[1], g.encode())
+    assert np.array_equal(legal[1], g.legal_mask())
     assert policy[1] == g.legal_move_indices()[g.legal_moves().index("f2f3")]
     for uci in ["f2f3", "e7e5", "g2g4"]:
         g.make_move(uci)
     assert np.array_equal(planes[0], g.encode())
-    assert policy[0] == 59 * 64 + 31
+    assert np.array_equal(legal[0], g.legal_mask())
+    assert policy[0] == 3 * 64 + 39  # Qd8-h4, mirrored to d1-h5
+    assert policy[0] == g.legal_move_indices()[g.legal_moves().index("d8h4")]
     assert all(0 <= i < POLICY_SIZE for i in g.legal_move_indices())
 
 

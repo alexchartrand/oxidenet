@@ -9,35 +9,46 @@ use std::io;
 
 use rayon::prelude::*;
 
-use crate::encode::{ENCODED_LEN, encode_into};
-use crate::game::Move;
+use crate::encode::{ENCODED_LEN, encode_into, relative_square};
+use crate::game::{Game, Move};
 use crate::gamefile::{GameFile, RecordHeader};
 use crate::pgn::Outcome;
 use crate::types::{Color, PieceKind};
 
 /// Size of the policy head: `from * 64 + to` for every move (queen
-/// promotions included), then 144 slots for under-promotions.
+/// promotions included), then 72 slots for under-promotions.
 pub const POLICY_SIZE: usize = 64 * 64 + UNDERPROMOTION_SLOTS;
-const UNDERPROMOTION_SLOTS: usize = 2 * 8 * 3 * 3;
+const UNDERPROMOTION_SLOTS: usize = 8 * 3 * 3;
 
-/// Index of `mv` in the policy head, in `0..POLICY_SIZE`.
+/// Index of `mv`, played by `side`, in the policy head, in `0..POLICY_SIZE`.
 ///
-/// Squares are absolute (a1 = 0 .. h8 = 63), not relative to the side to
-/// move. Under-promotions (to knight, bishop or rook) get their own slots:
-/// `4096 + ((color * 8 + from_file) * 3 + direction) * 3 + piece`, where
-/// direction is 0/1/2 for capturing toward the a-file / straight / toward
-/// the h-file, and piece is 0/1/2 for knight / bishop / rook.
-pub fn policy_index(mv: Move) -> usize {
+/// Squares are relative to the side to move, as in [`crate::encode`]: for
+/// black they are mirrored (a8 -> a1), so every move is scored as if white
+/// played it. Under-promotions (to knight, bishop or rook) get their own
+/// slots: `4096 + (from_file * 3 + direction) * 3 + piece`, where direction is
+/// 0/1/2 for capturing toward the a-file / straight / toward the h-file, and
+/// piece is 0/1/2 for knight / bishop / rook.
+pub fn policy_index(mv: Move, side: Color) -> usize {
     let (from, to) = (mv.from(), mv.to());
     let piece = match mv.promotion_piece() {
         Some(PieceKind::Knight) => 0,
         Some(PieceKind::Bishop) => 1,
         Some(PieceKind::Rook) => 2,
-        _ => return from.index() as usize * 64 + to.index() as usize,
+        _ => return relative_square(from, side) * 64 + relative_square(to, side),
     };
-    let color = usize::from(to.rank() == 0); // black promotes on rank 1
     let direction = (to.file() as i8 - from.file() as i8 + 1) as usize;
-    4096 + ((color * 8 + from.file() as usize) * 3 + direction) * 3 + piece
+    4096 + (from.file() as usize * 3 + direction) * 3 + piece
+}
+
+/// Writes the legal-move mask of `game` into `out` (`POLICY_SIZE` entries):
+/// `true` at the [`policy_index`] of every legal move, `false` elsewhere.
+pub fn legal_mask_into(game: &Game, out: &mut [bool]) {
+    assert_eq!(out.len(), POLICY_SIZE);
+    out.fill(false);
+    let side = game.side_to_move();
+    for &mv in game.legal_moves().iter() {
+        out[policy_index(mv, side)] = true;
+    }
 }
 
 /// Which games of a file to train on.
@@ -58,7 +69,7 @@ impl Filter {
 }
 
 /// Labels for one position; the input planes are written separately.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Labels {
     /// 1 if white is to move.
     pub turn: u8,
@@ -66,6 +77,12 @@ pub struct Labels {
     pub policy: u16,
     /// Game result for the side to move: 1 win, 0 draw (or unknown), -1 loss.
     pub value: i8,
+    /// Elo of the side to move (0 = unrated).
+    pub mover_elo: u16,
+    /// Elo of the opponent (0 = unrated).
+    pub opponent_elo: u16,
+    /// Half-moves since the last capture or pawn move, capped at 255.
+    pub rule50: u8,
 }
 
 /// A [`GameFile`] plus a global position numbering over its kept games.
@@ -113,38 +130,56 @@ impl PositionSet {
         (self.games[k] as usize, (pos - self.starts[k]) as usize)
     }
 
-    /// Writes position `pos` into `planes` (`ENCODED_LEN` bytes) and returns its labels.
-    pub fn sample_into(&self, pos: u64, planes: &mut [u8]) -> io::Result<Labels> {
+    /// Writes position `pos` into `planes` (`ENCODED_LEN` bytes) and its legal-move
+    /// mask into `legal` (`POLICY_SIZE` entries), and returns its labels.
+    pub fn sample_into(&self, pos: u64, planes: &mut [u8], legal: &mut [bool]) -> io::Result<Labels> {
         let (game_idx, ply) = self.locate(pos);
         let record = self.file.record(game_idx)?;
         let (game, mv) = record.position(ply)?;
-        encode_into(game.board(), planes);
+        encode_into(&game, planes);
+        legal_mask_into(&game, legal);
         let stm = game.side_to_move();
-        let value = match (record.header.outcome, stm) {
+        let h = &record.header;
+        let (mover_elo, opponent_elo) = match stm {
+            Color::White => (h.white_elo, h.black_elo),
+            Color::Black => (h.black_elo, h.white_elo),
+        };
+        let value = match (h.outcome, stm) {
             (Outcome::WhiteWins, Color::White) | (Outcome::BlackWins, Color::Black) => 1,
             (Outcome::WhiteWins, Color::Black) | (Outcome::BlackWins, Color::White) => -1,
             (Outcome::Draw | Outcome::Unknown, _) => 0,
         };
         Ok(Labels {
             turn: u8::from(stm == Color::White),
-            policy: policy_index(mv) as u16,
+            policy: policy_index(mv, stm) as u16,
             value,
+            mover_elo,
+            opponent_elo,
+            rule50: game.halfmove_clock().min(255) as u8,
         })
     }
 
-    /// Fills one batch in parallel. `planes` must hold `positions.len() * ENCODED_LEN`
-    /// bytes and `labels` `positions.len()` entries.
-    pub fn sample_batch(&self, positions: &[u64], planes: &mut [u8], labels: &mut [Labels]) -> io::Result<()> {
+    /// Fills one batch in parallel. For N = `positions.len()`, `planes` must hold
+    /// `N * ENCODED_LEN` bytes, `legal` `N * POLICY_SIZE` entries and `labels` N entries.
+    pub fn sample_batch(
+        &self,
+        positions: &[u64],
+        planes: &mut [u8],
+        legal: &mut [bool],
+        labels: &mut [Labels],
+    ) -> io::Result<()> {
         assert_eq!(planes.len(), positions.len() * ENCODED_LEN);
+        assert_eq!(legal.len(), positions.len() * POLICY_SIZE);
         assert_eq!(labels.len(), positions.len());
         positions
             .par_iter()
             .zip(planes.par_chunks_exact_mut(ENCODED_LEN))
+            .zip(legal.par_chunks_exact_mut(POLICY_SIZE))
             .zip(labels.par_iter_mut())
             // A sample takes ~1.5 µs; smaller tasks cost more in thread wake-ups than they save.
             .with_min_len(128)
-            .try_for_each(|((&pos, out), label)| {
-                *label = self.sample_into(pos, out)?;
+            .try_for_each(|(((&pos, out), mask), label)| {
+                *label = self.sample_into(pos, out, mask)?;
                 Ok(())
             })
     }
@@ -157,6 +192,7 @@ mod tests {
     use crate::gamefile::{GameRecord, GameWriter};
     use crate::pgn::parse_game;
 
+    /// Games with the given white Elo; black is rated 100 points higher.
     fn file(pgns: &[(&str, u16)]) -> GameFile {
         let mut w = GameWriter::new(Vec::new()).unwrap();
         for (i, &(pgn, elo)) in pgns.iter().enumerate() {
@@ -164,7 +200,7 @@ mod tests {
             w.write(&GameRecord {
                 game_id: i as u64,
                 white_elo: elo,
-                black_elo: elo,
+                black_elo: if elo == 0 { 0 } else { elo + 100 },
                 outcome: g.outcome,
                 start_fen: g.start_fen,
                 moves: g.moves,
@@ -175,7 +211,7 @@ mod tests {
     }
 
     fn idx(game: &Game, uci: &str) -> usize {
-        policy_index(game.parse_uci(uci).unwrap())
+        policy_index(game.parse_uci(uci).unwrap(), game.side_to_move())
     }
 
     #[test]
@@ -185,17 +221,23 @@ mod tests {
         assert_eq!(idx(&white, "a7a8q"), 48 * 64 + 56);
         assert_eq!(idx(&white, "a7a8n"), 4096 + 3);
         assert_eq!(idx(&white, "a7b8r"), 4096 + 2 * 3 + 2);
+        // Black's moves are mirrored: g2-g1 scores like g7-g8, e7-e5 like e2-e4.
         let black = Game::from_fen("4k3/8/8/8/8/8/6p1/4K2R b - - 0 1").unwrap();
-        assert_eq!(idx(&black, "g2h1b"), 4096 + ((8 + 6) * 3 + 2) * 3 + 1);
-        assert_eq!(idx(&black, "g2g1n"), 4096 + ((8 + 6) * 3 + 1) * 3);
+        assert_eq!(idx(&black, "g2h1b"), 4096 + (6 * 3 + 2) * 3 + 1);
+        assert_eq!(idx(&black, "g2g1n"), 4096 + (6 * 3 + 1) * 3);
+        assert_eq!(idx(&black, "g2g1q"), 54 * 64 + 62);
+        let mut after_e4 = Game::new();
+        after_e4.play_uci("e2e4").unwrap();
+        assert_eq!(idx(&after_e4, "e7e5"), idx(&Game::new(), "e2e4"));
     }
 
     #[test]
     fn policy_indices_are_distinct_and_in_range() {
         let mut seen = std::collections::HashSet::new();
         for fen in ["1n2k3/P7/8/8/8/8/8/4K3 w - - 0 1", "4k3/8/8/8/8/8/6p1/4K2R b - - 0 1"] {
-            for mv in Game::from_fen(fen).unwrap().legal_moves().iter() {
-                let i = policy_index(*mv);
+            let game = Game::from_fen(fen).unwrap();
+            for mv in game.legal_moves().iter() {
+                let i = policy_index(*mv, game.side_to_move());
                 assert!(i < POLICY_SIZE);
                 assert!(seen.insert((fen, i)), "duplicate index for {mv}");
             }
@@ -213,19 +255,48 @@ mod tests {
         assert_eq!(set.locate(3), (0, 3));
 
         let mut planes = vec![0; 4 * ENCODED_LEN];
-        let mut labels = vec![Labels { turn: 0, policy: 0, value: 0 }; 4];
-        set.sample_batch(&[3, 0, 1, 2], &mut planes, &mut labels).unwrap();
+        let mut legal = vec![false; 4 * POLICY_SIZE];
+        let mut labels = vec![Labels::default(); 4];
+        set.sample_batch(&[3, 0, 1, 2], &mut planes, &mut legal, &mut labels).unwrap();
         let start = Game::new();
-        assert_eq!(labels[1], Labels { turn: 1, policy: idx(&start, "f2f3") as u16, value: -1 });
-        assert_eq!(labels[0].turn, 0);
-        assert_eq!(labels[0].value, 1); // black to move, black wins
-        assert_eq!(&planes[ENCODED_LEN..2 * ENCODED_LEN], crate::encode::encode(start.board()));
+        let first = Labels {
+            turn: 1,
+            policy: idx(&start, "f2f3") as u16,
+            value: -1,
+            mover_elo: 1500,
+            opponent_elo: 1600,
+            rule50: 0,
+        };
+        assert_eq!(labels[1], first);
+        // Ply 3, 2... Qh4#: black to move and black wins; the queen move is mirrored (d1-h5).
+        let last = Labels { turn: 0, policy: (3 * 64 + 39) as u16, value: 1, mover_elo: 1600, opponent_elo: 1500, rule50: 0 };
+        assert_eq!(labels[0], last);
+        assert_eq!(&planes[ENCODED_LEN..2 * ENCODED_LEN], crate::encode::encode(&start));
+
+        // Masks: 20 legal moves at the start, and the move played is always among them.
+        let masks: Vec<&[bool]> = legal.chunks_exact(POLICY_SIZE).collect();
+        assert_eq!(masks[1].iter().filter(|&&b| b).count(), 20);
+        for (mask, label) in masks.iter().zip(&labels) {
+            assert!(mask[label.policy as usize]);
+        }
+    }
+
+    #[test]
+    fn legal_mask_matches_legal_moves() {
+        let game = Game::from_fen("4k3/8/8/8/8/8/6p1/4K2R b - - 0 1").unwrap();
+        let mut mask = vec![false; POLICY_SIZE];
+        legal_mask_into(&game, &mut mask);
+        let expected: std::collections::BTreeSet<usize> =
+            game.legal_moves().iter().map(|&m| policy_index(m, Color::Black)).collect();
+        let got: std::collections::BTreeSet<usize> = (0..POLICY_SIZE).filter(|&i| mask[i]).collect();
+        assert_eq!(got, expected);
     }
 
     #[test]
     fn unknown_results_kept_as_draws_when_allowed() {
         let set = PositionSet::new(file(&[("1. e4 *", 0)]), Filter::default()).unwrap();
         let mut planes = vec![0; ENCODED_LEN];
-        assert_eq!(set.sample_into(0, &mut planes).unwrap().value, 0);
+        let mut legal = vec![false; POLICY_SIZE];
+        assert_eq!(set.sample_into(0, &mut planes, &mut legal).unwrap().value, 0);
     }
 }
