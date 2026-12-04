@@ -19,6 +19,7 @@ crate-type = ["cdylib", "rlib"]
 pyo3 = "0.30"
 numpy = "0.30"
 rayon = "1"
+memmap2 = "0.9.12"
 
 [profile.release]
 lto = "fat"

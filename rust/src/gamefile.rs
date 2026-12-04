@@ -202,19 +202,48 @@ impl<W: Write> GameWriter<W> {
     }
 }
 
-/// An `.oxg` file loaded in memory, with random access by game index.
+/// Bytes of an `.oxg` file: memory-mapped when opened from disk, so the OS pages
+/// it in on demand and shares it between every `GameFile` open on the same file.
+enum Bytes {
+    Owned(Vec<u8>),
+    Mapped(memmap2::Mmap),
+}
+
+impl std::ops::Deref for Bytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Bytes::Owned(v) => v,
+            Bytes::Mapped(m) => m,
+        }
+    }
+}
+
+/// An `.oxg` file with random access by game index.
 pub struct GameFile {
-    data: Vec<u8>,
+    data: Bytes,
     offsets: Vec<usize>,
 }
 
 impl GameFile {
+    /// Memory-maps `path`: the file must not be modified while it is open.
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
-        Self::from_bytes(std::fs::read(path)?)
+        let file = File::open(path)?;
+        // SAFETY: the mapping is read-only; .oxg files are written once and not
+        // modified afterwards (truncating one while open would fault the reader).
+        let map = unsafe { memmap2::Mmap::map(&file)? };
+        // Training samples games in random order.
+        #[cfg(unix)]
+        let _ = map.advise(memmap2::Advice::Random);
+        Self::index(Bytes::Mapped(map))
     }
 
     /// Validates the header and indexes every record, without decoding moves.
     pub fn from_bytes(data: Vec<u8>) -> io::Result<Self> {
+        Self::index(Bytes::Owned(data))
+    }
+
+    fn index(data: Bytes) -> io::Result<Self> {
         if data.len() < FILE_HEADER_LEN || data[0..8] != MAGIC {
             return Err(invalid("not an .oxg file"));
         }
