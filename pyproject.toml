@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
     "httpx>=0.29.0",
+    "matplotlib>=3.11.2",
     "numpy>=2",
     "pydantic>=2.14.4",
 ]

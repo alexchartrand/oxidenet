@@ -16,3 +16,6 @@ target/
 
 # Converted training data
 output/
+
+# Training runs
+runs/

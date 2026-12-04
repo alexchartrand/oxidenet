@@ -6,6 +6,9 @@ A deep learning chess engine with a Rust bitboard core exposed to Python.
 - `rust/tools/scid-convert`: converts SCID databases (.si4/.si5) into `.oxg` game files (format in `rust/src/gamefile.rs`). GPL-licensed because it links `chess-scid-rw`; run with `cargo run --release -p scid-convert --manifest-path rust/Cargo.toml -- <db.si5> <out.oxg>`
 - `src/oxidenet/game.py`: Python wrapper around the Rust core
 - `src/oxidenet/data.py`: training batches from `.oxg` files (`PositionSet`, `iter_batches`, and `OxgDataset` for a PyTorch `DataLoader`)
+- `src/oxidenet/models`: network architectures (`MLP`)
+- `src/oxidenet/training`: training loop, metrics, checkpoints and loss / accuracy plots
+- `src/oxidenet/main.py`: training entry point (see [Training](#training))
 - `src/oxidenet/chesscom`: chess.com API client for fetching games
 
 ```sh
@@ -14,3 +17,48 @@ uv sync --extra cu132    # training machine: PyTorch with CUDA 13.2
 uv run pytest
 cargo bench --manifest-path rust/Cargo.toml
 ```
+
+## Training
+
+```sh
+uv run python -m oxidenet.main --data output/otb.oxg --epochs 10
+```
+
+Trains the policy network to predict the move played in each position. A fraction of the games
+(`--val-fraction`) is held out for validation; games are assigned by a hash of their id, so the
+split is the same on every run and no game is split between training and validation.
+
+Each run writes to `runs/<timestamp>/` (or `--out`):
+
+| File | Contents |
+|---|---|
+| `last.pt` | checkpoint at the end of the latest epoch (model, optimizer, scheduler, progress) |
+| `best.pt` | checkpoint with the lowest validation loss so far |
+| `metrics.csv` | one row per training log / validation: loss, top-1 / top-5 accuracy, learning rate |
+| `curves.png` | loss and accuracy curves, redrawn after every validation |
+
+Resume an interrupted run with `--resume runs/<timestamp>/last.pt` (it restarts the interrupted
+epoch and keeps writing to the checkpoint's directory). The run's settings are restored from the
+checkpoint, so no other option is needed. Options given alongside `--resume` override the saved
+ones, except those that define the data split and learning-rate schedule (`--data`, `--min-elo`,
+`--val-fraction`, `--batch-size`, `--seed`, `--warmup-steps`): changing those is an error. A larger
+`--epochs` extends the run, but the cosine decay is then stretched over the new total, so the
+learning rate jumps back up a little.
+
+| Option | Default | Description |
+|---|---|---|
+| `--data PATH` | `output/otb.oxg` | `.oxg` game file to train on |
+| `--out DIR` | `runs/<timestamp>` | run directory (when resuming: the checkpoint's directory) |
+| `--epochs N` | `10` | total epochs, counting those already done when resuming |
+| `--batch-size N` | `1024` | positions per batch |
+| `--min-elo N` | `1800` | keep only games where both players are rated at least this |
+| `--val-fraction F` | `0.02` | fraction of games held out for validation |
+| `--val-every N` | `0` | also validate every N steps (0: only at the end of each epoch) |
+| `--max-val-batches N` | `0` | cap on batches per validation (0: the whole validation set) |
+| `--log-every N` | `100` | steps between training-metric logs |
+| `--warmup-steps N` | `500` | linear learning-rate warmup, followed by cosine decay to 0 |
+| `--grad-clip F` | `1.0` | max gradient norm (0: off) |
+| `--seed N` | `0` | seed for weight init and data shuffling |
+| `--resume PATH` | | checkpoint to resume from, with its run's settings |
+
+The learning rate comes from the model's `getOptimizer()`. Run with `--help` for the same list.
