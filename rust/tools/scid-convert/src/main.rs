@@ -7,6 +7,10 @@
 //! Each game's id is `id-base + its index in the database`. Give each source
 //! database its own `--id-base` so that ids stay unique across files.
 //! `--limit N` stops after N games have been written (filtered games don't count).
+//!
+//! Games are decoded and parsed on all cores (set `RAYON_NUM_THREADS` to cap
+//! it) and written in database order, so the output doesn't depend on the
+//! thread count.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -14,6 +18,12 @@ use std::process::ExitCode;
 use chess_scid_rw::{Si4Database, Si4Paths, Si5Database, Si5Paths};
 use oxidenet::gamefile::{GameRecord, GameWriter};
 use oxidenet::pgn::parse_game;
+use rayon::prelude::*;
+
+/// Games converted in parallel per batch, before being written in order.
+const CHUNK: usize = 16_384;
+/// Progress is printed every this many games (a multiple of `CHUNK`).
+const PROGRESS_EVERY: usize = 32 * CHUNK;
 
 struct Args {
     input: PathBuf,
@@ -94,59 +104,81 @@ struct Stats {
     below_elo: u64,
 }
 
+/// What became of one database game.
+enum Converted {
+    Keep(GameRecord),
+    DecodeError(String),
+    PgnError(String),
+    Empty,
+    BelowElo,
+}
+
+/// Decodes game `n` and turns it into a record, or says why it is skipped.
+fn convert(db: &Database, n: usize, args: &Args) -> Converted {
+    let pgn = match db.game_pgn(n) {
+        Ok(pgn) => pgn,
+        Err(e) => return Converted::DecodeError(e),
+    };
+    let game = match parse_game(&pgn) {
+        Ok(g) => g,
+        Err(e) => return Converted::PgnError(e.to_string()),
+    };
+    if game.moves.is_empty() {
+        return Converted::Empty;
+    }
+    let elo = |tag| game.tag(tag).and_then(|v| v.parse::<u16>().ok()).unwrap_or(0);
+    let (white_elo, black_elo) = (elo("WhiteElo"), elo("BlackElo"));
+    if white_elo.min(black_elo) < args.min_elo {
+        return Converted::BelowElo;
+    }
+    Converted::Keep(GameRecord {
+        game_id: args.id_base + n as u64,
+        white_elo,
+        black_elo,
+        outcome: game.outcome,
+        start_fen: game.start_fen,
+        moves: game.moves,
+    })
+}
+
 fn run(args: &Args) -> Result<Stats, String> {
     let db = Database::open(&args.input)?;
     let total = db.game_count();
-    eprintln!("{}: {total} games", args.input.display());
+    eprintln!("{}: {total} games, {} threads", args.input.display(), rayon::current_num_threads());
 
     let mut writer = GameWriter::create(&args.output)
         .map_err(|e| format!("{}: {e}", args.output.display()))?;
     let mut stats = Stats::default();
 
-    for n in 0..total {
-        if args.limit.is_some_and(|limit| stats.written >= limit) {
-            break;
+    'chunks: for start in (0..total).step_by(CHUNK) {
+        if start % PROGRESS_EVERY == 0 && start > 0 {
+            eprintln!("  {start}/{total}");
         }
-        if n % 100_000 == 0 && n > 0 {
-            eprintln!("  {n}/{total}");
-        }
-        let pgn = match db.game_pgn(n) {
-            Ok(pgn) => pgn,
-            Err(e) => {
-                stats.decode_errors += 1;
-                eprintln!("game {n}: SCID decode failed: {e}");
-                continue;
-            }
-        };
-        let game = match parse_game(&pgn) {
-            Ok(g) => g,
-            Err(e) => {
-                stats.pgn_errors += 1;
-                eprintln!("game {n}: {e}");
-                continue;
-            }
-        };
-        if game.moves.is_empty() {
-            stats.empty += 1;
-            continue;
-        }
-        let elo = |tag| game.tag(tag).and_then(|v| v.parse::<u16>().ok()).unwrap_or(0);
-        let (white_elo, black_elo) = (elo("WhiteElo"), elo("BlackElo"));
-        if white_elo.min(black_elo) < args.min_elo {
-            stats.below_elo += 1;
-            continue;
-        }
+        let end = (start + CHUNK).min(total);
+        let outcomes: Vec<Converted> = (start..end).into_par_iter().map(|n| convert(&db, n, args)).collect();
 
-        let record = GameRecord {
-            game_id: args.id_base + n as u64,
-            white_elo,
-            black_elo,
-            outcome: game.outcome,
-            start_fen: game.start_fen,
-            moves: game.moves,
-        };
-        writer.write(&record).map_err(|e| format!("{}: {e}", args.output.display()))?;
-        stats.written += 1;
+        // Written and counted in database order, as a sequential run would.
+        for (n, converted) in (start..end).zip(outcomes) {
+            if args.limit.is_some_and(|limit| stats.written >= limit) {
+                break 'chunks;
+            }
+            match converted {
+                Converted::Keep(record) => {
+                    writer.write(&record).map_err(|e| format!("{}: {e}", args.output.display()))?;
+                    stats.written += 1;
+                }
+                Converted::DecodeError(e) => {
+                    stats.decode_errors += 1;
+                    eprintln!("game {n}: SCID decode failed: {e}");
+                }
+                Converted::PgnError(e) => {
+                    stats.pgn_errors += 1;
+                    eprintln!("game {n}: {e}");
+                }
+                Converted::Empty => stats.empty += 1,
+                Converted::BelowElo => stats.below_elo += 1,
+            }
+        }
     }
 
     writer.finish().map_err(|e| format!("{}: {e}", args.output.display()))?;

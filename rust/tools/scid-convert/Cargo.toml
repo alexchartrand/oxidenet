@@ -10,4 +10,5 @@ description = "Converts SCID (.si4/.si5) databases into OxideNET .oxg game files
 
 [dependencies]
 oxidenet = { package = "oxidenet-core", path = "../.." }
-chess-scid-rw = { git = "https://github.com/alexchartrand/chess-scid-rw", rev = "6253187d211ed872a3b545fc251e85fec88dd8f8", default-features = false }
+chess-scid-rw = { git = "https://github.com/alexchartrand/chess-scid-rw", rev = "60aaa4ad83f05f122077fcebb65f7b01e7e99199", default-features = false }
+rayon = "1"
