@@ -1,5 +1,6 @@
 import os
 from collections.abc import Sequence
+from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -86,8 +87,18 @@ def encode_batch(games: Sequence[Game]) -> NDArray[np.uint8]:
 class PositionSet:
     """Every position of the kept games in an .oxg file, numbered 0..len()-1."""
 
-    def __init__(self, path: str | os.PathLike[str], *, min_elo: int = 0, require_result: bool = True) -> None:
-        """min_elo: both players rated at least this. require_result: skip games with unknown result."""
+    def __init__(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        min_elo: int = 0,
+        require_result: bool = True,
+        split: Literal["train", "val"] | None = None,
+        val_fraction: float = 0.0,
+    ) -> None:
+        """min_elo: both players rated at least this. require_result: skip games with unknown result.
+        split: keep only the "train" or "val" games, a fraction val_fraction of the games being held out
+        for validation (assigned by a hash of the game id, so the split is stable and never cuts a game)."""
     def __len__(self) -> int: ...
     @property
     def num_games(self) -> int: ...

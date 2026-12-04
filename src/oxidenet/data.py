@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -96,6 +96,10 @@ def _iterable_dataset_base() -> type:
 class OxgDataset(_iterable_dataset_base()):  # type: ignore[misc]
     """PyTorch IterableDataset yielding whole batches as dicts of tensors.
 
+    For a validation set, open the file twice with the same `val_fraction`,
+    once with `split="train"` and once with `split="val"`: whole games are held
+    out, so no position of a validation game is ever trained on.
+
     Use it with `DataLoader(ds, batch_size=None)`. Each epoch is a new shuffle
     of every position; call `set_epoch(epoch)` before iterating (as with
     DistributedSampler) so each epoch, and every worker, sees the same order.
@@ -112,6 +116,8 @@ class OxgDataset(_iterable_dataset_base()):  # type: ignore[misc]
         drop_last: bool = False,
         min_elo: int = 0,
         require_result: bool = True,
+        split: Literal["train", "val"] | None = None,
+        val_fraction: float = 0.0,
     ) -> None:
         import torch  # noqa: F401  # fail early if torch is missing
 
@@ -123,8 +129,19 @@ class OxgDataset(_iterable_dataset_base()):  # type: ignore[misc]
         self.drop_last = drop_last
         self.min_elo = min_elo
         self.require_result = require_result
+        self.split = split
+        self.val_fraction = val_fraction
         self.epoch = 0
-        self.positions = PositionSet(self.path, min_elo=min_elo, require_result=require_result)
+        self.positions = self._open()
+
+    def _open(self) -> PositionSet:
+        return PositionSet(
+            self.path,
+            min_elo=self.min_elo,
+            require_result=self.require_result,
+            split=self.split,
+            val_fraction=self.val_fraction,
+        )
 
     def set_epoch(self, epoch: int) -> None:
         self.epoch = epoch
@@ -171,4 +188,4 @@ class OxgDataset(_iterable_dataset_base()):  # type: ignore[misc]
 
     def __setstate__(self, state: dict[str, object]) -> None:
         self.__dict__.update(state)
-        self.positions = PositionSet(self.path, min_elo=self.min_elo, require_result=self.require_result)
+        self.positions = self._open()

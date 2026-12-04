@@ -51,6 +51,18 @@ pub fn legal_mask_into(game: &Game, out: &mut [bool]) {
     }
 }
 
+/// Which side of a train / validation split to keep.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Split {
+    /// Every game.
+    #[default]
+    All,
+    /// Games not held out for validation.
+    Train,
+    /// Games held out for validation.
+    Validation,
+}
+
 /// Which games of a file to train on.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Filter {
@@ -58,6 +70,12 @@ pub struct Filter {
     pub min_elo: u16,
     /// Skip games whose result is unknown.
     pub require_result: bool,
+    /// Train / validation side to keep.
+    pub split: Split,
+    /// Fraction of games held out for validation, in `0.0..=1.0`. Games are
+    /// assigned by a hash of their id, so the split is stable across runs and
+    /// independent of the other filters, and no game is split between sides.
+    pub val_fraction: f64,
 }
 
 impl Filter {
@@ -65,7 +83,25 @@ impl Filter {
         h.plies > 0
             && h.white_elo.min(h.black_elo) >= self.min_elo
             && !(self.require_result && h.outcome == Outcome::Unknown)
+            && match self.split {
+                Split::All => true,
+                Split::Train => !self.held_out(h.game_id),
+                Split::Validation => self.held_out(h.game_id),
+            }
     }
+
+    fn held_out(&self, game_id: u64) -> bool {
+        let threshold = self.val_fraction.clamp(0.0, 1.0) * 2f64.powi(64);
+        (splitmix64(game_id) as f64) < threshold
+    }
+}
+
+/// Mixes game ids so that consecutive ids land on either side of the split at random.
+fn splitmix64(x: u64) -> u64 {
+    let mut z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }
 
 /// Labels for one position; the input planes are written separately.
@@ -248,7 +284,7 @@ mod tests {
     fn numbering_and_labels() {
         let set = PositionSet::new(
             file(&[("1. f3 e5 2. g4 Qh4# 0-1", 1500), ("1. e4 *", 1500), ("1. d4 d5 1/2-1/2", 1000)]),
-            Filter { min_elo: 1200, require_result: true },
+            Filter { min_elo: 1200, require_result: true, ..Filter::default() },
         )
         .unwrap();
         assert_eq!((set.num_games(), set.len()), (1, 4));
@@ -290,6 +326,18 @@ mod tests {
             game.legal_moves().iter().map(|&m| policy_index(m, Color::Black)).collect();
         let got: std::collections::BTreeSet<usize> = (0..POLICY_SIZE).filter(|&i| mask[i]).collect();
         assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn train_and_validation_partition_the_games() {
+        let pgns: Vec<(&str, u16)> = (0..200).map(|_| ("1. e4 e5 1-0", 0)).collect();
+        let count = |split, val_fraction| {
+            PositionSet::new(file(&pgns), Filter { split, val_fraction, ..Filter::default() }).unwrap().num_games()
+        };
+        let (train, val) = (count(Split::Train, 0.25), count(Split::Validation, 0.25));
+        assert_eq!(train + val, 200);
+        assert!((30..70).contains(&val), "{val} of 200 games held out at 25%");
+        assert_eq!((count(Split::Train, 0.0), count(Split::Validation, 1.0)), (200, 200));
     }
 
     #[test]

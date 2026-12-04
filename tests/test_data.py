@@ -96,3 +96,17 @@ def test_bad_file(tmp_path: Path) -> None:
     bad.write_bytes(b"nope")
     with pytest.raises(OSError):
         PositionSet(bad)
+
+
+def test_train_val_split_partitions_games(tmp_path: Path) -> None:
+    path = tmp_path / "many.oxg"
+    _write_oxg(path, [(FOOLS_MATE, 1500, 2)] * 200)
+    train = PositionSet(path, split="train", val_fraction=0.25)
+    val = PositionSet(path, split="val", val_fraction=0.25)
+    assert train.num_games + val.num_games == 200
+    assert 30 < val.num_games < 70
+    assert len(PositionSet(path, split="train")) == len(PositionSet(path)) == 800
+    with pytest.raises(ValueError):
+        PositionSet(path, split="test")
+    with pytest.raises(ValueError):
+        PositionSet(path, split="val", val_fraction=1.5)

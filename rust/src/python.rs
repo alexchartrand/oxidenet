@@ -5,7 +5,7 @@ use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArray4, PyReadonlyArray
 use pyo3::exceptions::{PyIOError, PyIndexError, PyValueError};
 use pyo3::prelude::*;
 
-use crate::dataset::{Filter, Labels, POLICY_SIZE, PositionSet, legal_mask_into, policy_index};
+use crate::dataset::{Filter, Labels, POLICY_SIZE, PositionSet, Split, legal_mask_into, policy_index};
 use crate::encode::{ENCODED_LEN, NUM_PLANES, encode, encode_into};
 use crate::gamefile::GameFile;
 use crate::game::{Game, STARTING_FEN};
@@ -236,10 +236,27 @@ type Batch<'py> = (
 #[pymethods]
 impl PyPositionSet {
     #[new]
-    #[pyo3(signature = (path, *, min_elo = 0, require_result = true))]
-    fn new(py: Python<'_>, path: std::path::PathBuf, min_elo: u16, require_result: bool) -> PyResult<Self> {
+    #[pyo3(signature = (path, *, min_elo = 0, require_result = true, split = None, val_fraction = 0.0))]
+    fn new(
+        py: Python<'_>,
+        path: std::path::PathBuf,
+        min_elo: u16,
+        require_result: bool,
+        split: Option<&str>,
+        val_fraction: f64,
+    ) -> PyResult<Self> {
+        let split = match split {
+            None => Split::All,
+            Some("train") => Split::Train,
+            Some("val") => Split::Validation,
+            Some(other) => return Err(PyValueError::new_err(format!("split must be 'train', 'val' or None, not {other:?}"))),
+        };
+        if !(0.0..=1.0).contains(&val_fraction) {
+            return Err(PyValueError::new_err(format!("val_fraction must be in [0, 1], not {val_fraction}")));
+        }
+        let filter = Filter { min_elo, require_result, split, val_fraction };
         let inner = py
-            .detach(|| GameFile::open(&path).and_then(|f| PositionSet::new(f, Filter { min_elo, require_result })))
+            .detach(|| GameFile::open(&path).and_then(|f| PositionSet::new(f, filter)))
             .map_err(|e| PyIOError::new_err(format!("{}: {e}", path.display())))?;
         Ok(Self { inner })
     }
