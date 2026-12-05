@@ -9,6 +9,7 @@ A deep learning chess engine with a Rust bitboard core exposed to Python.
 - `src/oxidenet/models`: network architectures (`MLP`)
 - `src/oxidenet/training`: training loop, metrics, checkpoints and loss / accuracy plots
 - `src/oxidenet/main.py`: training entry point (see [Training](#training))
+- `src/oxidenet/uci.py`: UCI engine to play against a trained checkpoint (see [Playing against the network](#playing-against-the-network))
 - `src/oxidenet/chesscom`: chess.com API client for fetching games
 
 ```sh
@@ -36,7 +37,10 @@ machine, e.g. `gcloud compute scp output/otb.oxg <vm>:~/oxidenet/output/ --zone=
 uv run python -m oxidenet.main --data output/otb.oxg --epochs 10
 ```
 
-Trains the policy network to predict the move played in each position. A fraction of the games
+Trains the network to predict the move played in each position (policy head) and the game's
+result from the side to move's point of view (value head: win / draw / loss). The loss that is
+minimised is `policy loss + value_weight * value loss`. Every position of a game shares the same
+result, so the value head overfits much sooner than the policy: watch its validation loss. A fraction of the games
 (`--val-fraction`) is held out for validation; games are assigned by a hash of their id, so the
 split is the same on every run and no game is split between training and validation.
 
@@ -45,9 +49,9 @@ Each run writes to `runs/<timestamp>/` (or `--out`):
 | File | Contents |
 |---|---|
 | `last.pt` | checkpoint at the end of the latest epoch (model, optimizer, scheduler, progress) |
-| `best.pt` | checkpoint with the lowest validation loss so far |
-| `metrics.csv` | one row per training log / validation: loss, top-1 / top-5 accuracy, learning rate |
-| `curves.png` | loss and accuracy curves, redrawn after every validation |
+| `best.pt` | checkpoint with the lowest validation total loss so far |
+| `metrics.csv` | one row per training log / validation: total, policy and value losses, top-1 / top-5 move accuracy, win / draw / loss accuracy, learning rate |
+| `curves.png` | policy / value loss and accuracy curves, redrawn after every validation |
 
 Resume an interrupted run with `--resume runs/<timestamp>/last.pt` (it restarts the interrupted
 epoch and keeps writing to the checkpoint's directory). The run's settings are restored from the
@@ -70,7 +74,24 @@ learning rate jumps back up a little.
 | `--log-every N` | `100` | steps between training-metric logs |
 | `--warmup-steps N` | `500` | linear learning-rate warmup, followed by cosine decay to 0 |
 | `--grad-clip F` | `1.0` | max gradient norm (0: off) |
+| `--value-weight F` | `0.5` | weight of the value loss in the total loss |
 | `--seed N` | `0` | seed for weight init and data shuffling |
 | `--resume PATH` | | checkpoint to resume from, with its run's settings |
 
 The learning rate comes from the model's `getOptimizer()`. Run with `--help` for the same list.
+
+## Playing against the network
+
+```sh
+uv run oxidenet-uci runs/<timestamp>/best.pt
+```
+
+`oxidenet-uci` speaks UCI, so any chess GUI (Cute Chess, Arena, En Croissant, ...) can run it: add
+an engine whose command is `.venv/bin/oxidenet-uci` with the checkpoint path as its argument. From a
+Windows GUI with the repo in WSL, use `wsl.exe` as the command and
+`-e /path/to/oxidenet/.venv/bin/oxidenet-uci /path/to/best.pt` as the arguments.
+
+There is no search yet: each move is the policy's most likely legal move, from one forward pass
+on the CPU (well under a millisecond). The engine reports the value head's evaluation of the
+position as `info score cp`, so the GUI can show it. Set the `Temperature` option (or `--temperature`) above 0
+to sample moves from the policy instead, for more varied games.

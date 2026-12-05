@@ -11,6 +11,9 @@ dependencies = [
     "pydantic>=2.14.4",
 ]
 
+[project.scripts]
+oxidenet-uci = "oxidenet.uci:main"
+
 [project.optional-dependencies]
 # Pick one: `uv sync --extra cpu` (dev) or `uv sync --extra cu132` (GPU training).
 cpu = ["torch>=2.15"]

@@ -1,0 +1,79 @@
+import io
+from pathlib import Path
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from oxidenet.game import STARTING_FEN, Game  # noqa: E402
+from oxidenet.models import MLP  # noqa: E402
+from oxidenet.uci import Engine, centipawns, load_model, parse_position, uci_loop  # noqa: E402
+
+
+def run(engine: Engine, *commands: str) -> list[str]:
+    out = io.StringIO()
+    uci_loop(engine, io.StringIO("\n".join(commands) + "\n"), out)
+    return out.getvalue().splitlines()
+
+
+@pytest.fixture
+def engine() -> Engine:
+    torch.manual_seed(0)
+    return Engine(MLP(hidden=32, depth=1).eval())
+
+
+def test_parse_position() -> None:
+    assert parse_position(["startpos"]) == (STARTING_FEN, [])
+    assert parse_position(["startpos", "moves", "e2e4", "e7e5"]) == (STARTING_FEN, ["e2e4", "e7e5"])
+    fen = "8/8/8/8/8/8/k7/7K w - - 0 1"
+    assert parse_position(["fen", *fen.split(), "moves", "h1g1"]) == (fen, ["h1g1"])
+
+
+def test_handshake(engine: Engine) -> None:
+    out = run(engine, "uci", "isready", "quit")
+    assert out[-2:] == ["uciok", "readyok"]
+
+
+def test_go_plays_a_legal_move(engine: Engine) -> None:
+    out = run(engine, "position startpos moves e2e4 e7e5", "go wtime 1000 btime 1000")
+    move = out[-1].removeprefix("bestmove ")
+    info = out[-2].split()
+    assert info[:4] == ["info", "depth", "1", "score"] and info[4] == "cp" and info[-1] == move
+    game = Game()
+    game.make_move("e2e4")
+    game.make_move("e7e5")
+    assert move in game.legal_moves()
+
+
+def test_temperature_samples_legal_moves(engine: Engine) -> None:
+    run(engine, "setoption name Temperature value 2")
+    assert engine.temperature == 2.0
+    legal = Game().legal_moves()
+    assert all(engine.think()[0] in legal for _ in range(20))
+
+
+def test_no_legal_move(engine: Engine) -> None:
+    # Fool's mate: white is checkmated.
+    out = run(engine, "position startpos moves f2f3 e7e5 g2g4 d8h4", "go")
+    assert out == ["bestmove 0000"]
+
+
+def test_load_model_reads_layer_sizes(tmp_path: Path) -> None:
+    model = MLP(hidden=64, depth=3)
+    path = tmp_path / "best.pt"
+    torch.save({"model": model.state_dict()}, path)
+    loaded = load_model(path)
+    assert [m.out_features for m in loaded.trunk if isinstance(m, torch.nn.Linear)] == [64, 64, 64]
+
+
+def test_load_model_rejects_policy_only_checkpoint(tmp_path: Path) -> None:
+    path = tmp_path / "old.pt"
+    torch.save({"model": {"net.1.weight": torch.zeros(1)}}, path)
+    with pytest.raises(ValueError, match="value head"):
+        load_model(path)
+
+
+def test_centipawns() -> None:
+    assert centipawns(0.0) == 0
+    assert centipawns(0.5) == -centipawns(-0.5) > 100
+    assert centipawns(1.0) > centipawns(0.9) > 1000

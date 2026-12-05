@@ -19,19 +19,53 @@ from .metrics import History, Meter
 from .plot import plot_curves
 
 
-def policy_loss(
-    model: torch.nn.Module, batch: dict[str, torch.Tensor], device: torch.device
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """(masked logits, target move indices, cross-entropy loss) for one batch."""
+@dataclass
+class Losses:
+    """Outputs and losses of the network on one batch."""
+
+    policy_logits: torch.Tensor
+    """(N, POLICY_SIZE) with illegal moves masked to -inf."""
+    policy_target: torch.Tensor
+    """(N,) index of the move played."""
+    value_logits: torch.Tensor
+    """(N, 3) win / draw / loss logits for the side to move."""
+    value_target: torch.Tensor
+    """(N,) game result class for the side to move (WIN, DRAW or LOSS)."""
+    policy: torch.Tensor
+    value: torch.Tensor
+    total: torch.Tensor
+    """policy + value_weight * value: the loss that is minimised."""
+
+    def detach(self) -> Losses:
+        return Losses(*(t.detach() for t in vars(self).values()))
+
+
+def compute_losses(
+    model: torch.nn.Module, batch: dict[str, torch.Tensor], device: torch.device, value_weight: float = 1.0
+) -> Losses:
+    """Policy cross-entropy over legal moves, plus value cross-entropy over the game result."""
     planes = batch["planes"].to(device, non_blocking=True).float()
     legal = batch["legal"].to(device, non_blocking=True)
-    target = batch["policy"].to(device, non_blocking=True)
-    logits = model(planes).masked_fill(~legal, float("-inf"))
-    return logits, target, F.cross_entropy(logits, target)
+    policy_target = batch["policy"].to(device, non_blocking=True)
+    # Result for the side to move: 1 win, 0 draw, -1 loss -> classes WIN (0), DRAW (1), LOSS (2).
+    value_target = 1 - batch["value"].to(device, non_blocking=True).long()
+    policy_logits, value_logits = model(planes)
+    policy_logits = policy_logits.masked_fill(~legal, float("-inf"))
+    p_loss = F.cross_entropy(policy_logits, policy_target)
+    v_loss = F.cross_entropy(value_logits, value_target)
+    return Losses(
+        policy_logits, policy_target, value_logits, value_target, p_loss, v_loss, p_loss + value_weight * v_loss
+    )
 
 
 @torch.no_grad()
-def evaluate(model: torch.nn.Module, loader: DataLoader, device: torch.device, max_batches: int = 0) -> dict[str, float]:
+def evaluate(
+    model: torch.nn.Module,
+    loader: DataLoader,
+    device: torch.device,
+    max_batches: int = 0,
+    value_weight: float = 1.0,
+) -> dict[str, float]:
     """Loss and accuracy over `loader` (its first `max_batches` batches if non-zero), in eval mode."""
     was_training = model.training
     model.eval()
@@ -39,7 +73,7 @@ def evaluate(model: torch.nn.Module, loader: DataLoader, device: torch.device, m
     for i, batch in enumerate(loader):
         if max_batches and i >= max_batches:
             break
-        meter.update(*policy_loss(model, batch, device))
+        meter.update(compute_losses(model, batch, device, value_weight))
     model.train(was_training)
     return meter.summary()
 
@@ -67,6 +101,8 @@ class TrainConfig:
     warmup_steps: int = 500
     grad_clip: float = 1.0
     """Max gradient norm (0: off)."""
+    value_weight: float = 0.5
+    """Weight of the value loss in the total loss (policy loss + value_weight * value loss)."""
 
 
 @dataclass
@@ -106,9 +142,11 @@ class Trainer:
         save_checkpoint(self.out / name, self.model, self.optimizer, self.scheduler, self.progress)
 
     def validate(self, epoch: float) -> dict[str, float]:
-        """Evaluates on the validation set, logs and plots, and saves best.pt on a new best loss."""
+        """Evaluates on the validation set, logs and plots, and saves best.pt on a new best total loss."""
         p = self.progress
-        metrics = evaluate(self.model, self.val_loader, self.device, self.config.max_val_batches)
+        metrics = evaluate(
+            self.model, self.val_loader, self.device, self.config.max_val_batches, self.config.value_weight
+        )
         self.history.add("val", p.step, epoch, metrics, time=time.time())
         plot_curves(self.history.rows, self.out / "curves.png")
         improved = metrics["loss"] < p.best_val
@@ -116,28 +154,29 @@ class Trainer:
             p.best_val = metrics["loss"]
             self.save("best.pt")
         print(
-            f"  val   step {p.step:>7} | loss {metrics['loss']:.4f} | top1 {metrics['top1']:.3f} "
-            f"| top5 {metrics['top5']:.3f}{'  *best*' if improved else ''}"
+            f"  val   step {p.step:>7} | loss {metrics['loss']:.4f} | policy {metrics['policy_loss']:.4f} "
+            f"| value {metrics['value_loss']:.4f} | top1 {metrics['top1']:.3f} | top5 {metrics['top5']:.3f} "
+            f"| wdl acc {metrics['value_acc']:.3f}{'  *best*' if improved else ''}"
         )
         return metrics
 
-    def train_step(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        logits, target, loss = policy_loss(self.model, batch, self.device)
+    def train_step(self, batch: dict[str, torch.Tensor]) -> Losses:
+        losses = compute_losses(self.model, batch, self.device, self.config.value_weight)
         self.optimizer.zero_grad(set_to_none=True)
-        loss.backward()
+        losses.total.backward()
         if self.config.grad_clip:
             torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.config.grad_clip)
         self.optimizer.step()
         self.scheduler.step()
         self.progress.step += 1
-        return logits.detach(), target, loss.detach()
+        return losses.detach()
 
     def train_epoch(self, epoch: int) -> None:
         cfg, p = self.config, self.progress
         self.train_ds.set_epoch(epoch)
         meter, t0 = Meter(), time.time()
         for i, batch in enumerate(self.train_loader):
-            meter.update(*self.train_step(batch))
+            meter.update(self.train_step(batch))
             at = epoch + (i + 1) / self.steps_per_epoch
 
             if p.step % cfg.log_every == 0:
@@ -147,7 +186,8 @@ class Trainer:
                 self.history.add("train", p.step, at, m, lr=lr, time=time.time())
                 print(
                     f"epoch {epoch + 1}/{cfg.epochs} step {p.step:>7} | loss {m['loss']:.4f} "
-                    f"| top1 {m['top1']:.3f} | lr {lr:.2e} | {rate:,.0f} pos/s"
+                    f"| policy {m['policy_loss']:.4f} | value {m['value_loss']:.4f} | top1 {m['top1']:.3f} "
+                    f"| lr {lr:.2e} | {rate:,.0f} pos/s"
                 )
                 meter, t0 = Meter(), time.time()
 

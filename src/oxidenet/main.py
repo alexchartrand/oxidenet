@@ -1,9 +1,9 @@
-"""Train the policy network on an .oxg file.
+"""Train the policy / value network on an .oxg file.
 
     uv run python -m oxidenet.main --data output/otb.oxg --epochs 10
 
 Each run writes to runs/<timestamp>/ (or --out):
-    last.pt / best.pt   checkpoints (model, optimizer, scheduler, progress); best = lowest val loss
+    last.pt / best.pt   checkpoints (model, optimizer, scheduler, progress); best = lowest val total loss
     metrics.csv         one row per log / validation step
     curves.png          loss and accuracy curves, redrawn after every validation
 Resume an interrupted run with --resume runs/<timestamp>/last.pt.
@@ -49,6 +49,12 @@ def build_parser(*, suppress_defaults: bool = False) -> argparse.ArgumentParser:
     p.add_argument("--log-every", type=int, default=default(100), help="steps between training-metric logs")
     p.add_argument("--warmup-steps", type=int, default=default(500))
     p.add_argument("--grad-clip", type=float, default=default(1.0), help="max gradient norm (0: off)")
+    p.add_argument(
+        "--value-weight",
+        type=float,
+        default=default(0.5),
+        help="weight of the value loss: total loss = policy loss + value_weight * value loss",
+    )
     p.add_argument("--seed", type=int, default=default(0))
     p.add_argument(
         "--resume",
@@ -107,6 +113,7 @@ def run(argv: list[str] | None = None) -> int:
         log_every=args.log_every,
         warmup_steps=args.warmup_steps,
         grad_clip=args.grad_clip,
+        value_weight=args.value_weight,
     )
     trainer = Trainer(
         model, model.getOptimizer(), train_ds, val_ds, out, device, config, run_args=vars(args)

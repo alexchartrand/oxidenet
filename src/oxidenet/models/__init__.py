@@ -1,3 +1,3 @@
-from .mlp import MLP
+from .mlp import DRAW, LOSS, MLP, WIN, expected_score
 
-__all__ = ["MLP"]
+__all__ = ["DRAW", "LOSS", "MLP", "WIN", "expected_score"]

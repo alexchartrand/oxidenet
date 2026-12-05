@@ -1,0 +1,148 @@
+"""UCI front end for a trained policy network, to play against it in a chess GUI.
+
+    uv run oxidenet-uci runs/<timestamp>/best.pt
+
+There is no search: each move is the network's most likely legal move (or one sampled from its
+policy when the Temperature option is above 0). The value head's evaluation of the position is
+reported as `info score cp` before each `bestmove`. Point the GUI at the `oxidenet-uci` script in the
+virtual environment (.venv/bin/oxidenet-uci) with the checkpoint as its argument.
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+import sys
+from pathlib import Path
+from typing import TextIO
+
+import torch
+
+from oxidenet.game import STARTING_FEN, Game
+from oxidenet.models import MLP, expected_score
+
+ENGINE_NAME = "OxideNET"
+ENGINE_AUTHOR = "Alexandre Chartrand"
+
+
+def load_model(path: Path, device: torch.device | str = "cpu") -> MLP:
+    """The network stored in a training checkpoint, in eval mode. Its layer sizes are read from the weights."""
+    state = torch.load(path, map_location=device, weights_only=False)["model"]
+    if "value.0.weight" not in state:
+        raise ValueError(f"{path} was saved before the value head was added: retrain it")
+    trunk = [k for k in state if k.startswith("trunk.") and k.endswith(".weight")]
+    model = MLP(hidden=state["policy.weight"].shape[1], depth=len(trunk), value_hidden=state["value.0.weight"].shape[0])
+    model.load_state_dict(state)
+    return model.to(device).eval()
+
+
+def centipawns(q: float) -> int:
+    """Expected score in [-1, 1] as centipawns, with Leela Chess Zero's mapping (q = 0.5 is about 1.3 pawns)."""
+    q = max(-0.999, min(0.999, q))
+    return round(290 * math.tan(1.55 * q))
+
+
+class Engine:
+    def __init__(self, model: torch.nn.Module, device: torch.device | str = "cpu", temperature: float = 0.0) -> None:
+        self.model = model
+        self.device = device
+        self.temperature = temperature
+        self.game = Game()
+
+    def set_position(self, fen: str, moves: list[str]) -> None:
+        self.game = Game(fen)
+        for move in moves:
+            self.game.make_move(move)
+
+    @torch.inference_mode()
+    def think(self) -> tuple[str | None, int]:
+        """(move to play or None if the side to move has no legal move, evaluation in centipawns for
+        the side to move)."""
+        x = torch.from_numpy(self.game.encode()).to(self.device).float().unsqueeze(0)
+        policy, value = self.model(x)
+        score = centipawns(float(expected_score(value[0])))
+        moves = self.game.legal_moves()
+        if not moves:
+            return None, score
+        logits = policy[0, self.game.legal_move_indices()]
+        if self.temperature > 0:
+            i = int(torch.multinomial(torch.softmax(logits / self.temperature, 0), 1))
+        else:
+            i = int(logits.argmax())
+        return moves[i], score
+
+
+def parse_position(tokens: list[str]) -> tuple[str, list[str]]:
+    """FEN and moves of a `position` command's arguments: `startpos | fen <fen>` then optionally `moves ...`."""
+    moves: list[str] = []
+    if "moves" in tokens:
+        i = tokens.index("moves")
+        tokens, moves = tokens[:i], tokens[i + 1 :]
+    if tokens[:1] == ["startpos"]:
+        return STARTING_FEN, moves
+    if tokens[:1] == ["fen"]:
+        return " ".join(tokens[1:]), moves
+    raise ValueError(f"bad position command: {' '.join(tokens)}")
+
+
+def uci_loop(engine: Engine, inp: TextIO = sys.stdin, out: TextIO = sys.stdout) -> None:
+    def send(line: str) -> None:
+        print(line, file=out, flush=True)
+
+    for line in inp:
+        tokens = line.split()
+        if not tokens:
+            continue
+        cmd, args = tokens[0], tokens[1:]
+        if cmd == "uci":
+            send(f"id name {ENGINE_NAME}")
+            send(f"id author {ENGINE_AUTHOR}")
+            send("option name Temperature type string default 0")
+            send("uciok")
+        elif cmd == "isready":
+            send("readyok")
+        elif cmd == "ucinewgame":
+            engine.set_position(STARTING_FEN, [])
+        elif cmd == "setoption":
+            # setoption name <name> value <value>
+            if "value" in args:
+                i = args.index("value")
+                name, value = " ".join(args[1:i]), " ".join(args[i + 1 :])
+                if name.lower() == "temperature":
+                    try:
+                        engine.temperature = max(0.0, float(value))
+                    except ValueError:
+                        send(f"info string bad Temperature: {value}")
+        elif cmd == "position":
+            try:
+                engine.set_position(*parse_position(args))
+            except ValueError as e:
+                send(f"info string {e}")
+        elif cmd == "go":
+            # Time controls and depth are ignored: the move comes from a single forward pass.
+            move, score = engine.think()
+            if move is None:
+                send("bestmove 0000")
+            else:
+                send(f"info depth 1 score cp {score} pv {move}")
+                send(f"bestmove {move}")
+        elif cmd == "quit":
+            return
+        # "stop" and "ponderhit" need nothing (go answers at once); other commands are ignored.
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("checkpoint", type=Path, help="training checkpoint (best.pt or last.pt)")
+    p.add_argument("--temperature", type=float, default=0.0, help="sample moves at this temperature (0: best move)")
+    p.add_argument("--threads", type=int, default=1, help="PyTorch CPU threads")
+    args = p.parse_args(argv)
+
+    torch.set_num_threads(args.threads)
+    engine = Engine(load_model(args.checkpoint), temperature=args.temperature)
+    uci_loop(engine)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
