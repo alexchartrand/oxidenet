@@ -1,3 +1,4 @@
+import math
 from pathlib import Path
 
 import pytest
@@ -88,3 +89,22 @@ def test_resume_mid_epoch_matches_uninterrupted_run(tmp_path: Path) -> None:
     assert resumed.progress.step == reference.progress.step == 8
     for a, b in zip(reference.model.state_dict().values(), resumed.model.state_dict().values()):
         torch.testing.assert_close(a, b)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA GPU")
+def test_amp_training_on_cuda(tmp_path: Path) -> None:
+    data = tmp_path / "games.oxg"
+    _write_oxg(data, [(FOOLS_MATE, 1500, 2)])
+    torch.manual_seed(0)
+    device = torch.device("cuda")
+    model = MLP(hidden=64, depth=2).to(device)
+    ds = OxgDataset(data, batch_size=2)
+    config = TrainConfig(epochs=3, warmup_steps=1, save_every=1, log_every=1000)
+    trainer = Trainer(model, model.getOptimizer(), ds, ds, tmp_path / "run", device, config)
+    assert trainer.amp
+    best = trainer.fit()
+    assert math.isfinite(best) and trainer.scaler.get_scale() > 0
+
+    resumed = Trainer(model, model.getOptimizer(), ds, ds, tmp_path / "run", device, config)
+    resumed.resume(tmp_path / "run" / "last.pt")
+    assert resumed.scaler.get_scale() == trainer.scaler.get_scale()

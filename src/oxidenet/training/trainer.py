@@ -41,15 +41,24 @@ class Losses:
 
 
 def compute_losses(
-    model: torch.nn.Module, batch: dict[str, torch.Tensor], device: torch.device, value_weight: float = 1.0
+    model: torch.nn.Module,
+    batch: dict[str, torch.Tensor],
+    device: torch.device,
+    value_weight: float = 1.0,
+    amp: bool = False,
 ) -> Losses:
-    """Policy cross-entropy over legal moves, plus value cross-entropy over the game result."""
+    """Policy cross-entropy over legal moves, plus value cross-entropy over the game result.
+
+    With `amp` (CUDA only), the network runs in float16 autocast; the losses are computed in float32.
+    """
     planes = batch["planes"].to(device, non_blocking=True).float()
     legal = batch["legal"].to(device, non_blocking=True)
     policy_target = batch["policy"].to(device, non_blocking=True)
     # Result for the side to move: 1 win, 0 draw, -1 loss -> classes WIN (0), DRAW (1), LOSS (2).
     value_target = 1 - batch["value"].to(device, non_blocking=True).long()
-    policy_logits, value_logits = model(planes)
+    with torch.autocast(device.type, dtype=torch.float16, enabled=amp and device.type == "cuda"):
+        policy_logits, value_logits = model(planes)
+    policy_logits, value_logits = policy_logits.float(), value_logits.float()
     policy_logits = policy_logits.masked_fill(~legal, float("-inf"))
     p_loss = F.cross_entropy(policy_logits, policy_target)
     v_loss = F.cross_entropy(value_logits, value_target)
@@ -65,6 +74,7 @@ def evaluate(
     device: torch.device,
     max_batches: int = 0,
     value_weight: float = 1.0,
+    amp: bool = False,
 ) -> dict[str, float]:
     """Loss and accuracy over `loader` (its first `max_batches` batches if non-zero), in eval mode."""
     was_training = model.training
@@ -73,7 +83,7 @@ def evaluate(
     for i, batch in enumerate(loader):
         if max_batches and i >= max_batches:
             break
-        meter.update(compute_losses(model, batch, device, value_weight))
+        meter.update(compute_losses(model, batch, device, value_weight, amp))
     model.train(was_training)
     return meter.summary()
 
@@ -105,6 +115,8 @@ class TrainConfig:
     """Weight of the value loss in the total loss (policy loss + value_weight * value loss)."""
     num_workers: int = 0
     """DataLoader worker processes preparing training batches in the background (0: in the main process)."""
+    amp: bool = True
+    """Mixed precision on CUDA: float16 autocast with a gradient scaler (ignored on CPU)."""
     save_every: int = 0
     """Also save last.pt every N steps, so an interrupted epoch resumes where it stopped (0: only at epoch end)."""
 
@@ -136,24 +148,26 @@ class Trainer:
         self.scheduler = torch.optim.lr_scheduler.LambdaLR(
             self.optimizer, warmup_cosine(self.config.warmup_steps, total)
         )
+        self.amp = self.config.amp and self.device.type == "cuda"
+        self.scaler = torch.amp.GradScaler(self.device.type, enabled=self.amp)
         self.progress = Checkpoint(config=self.run_args)
         self.out.mkdir(parents=True, exist_ok=True)
         self.history = History.load(self.out / "metrics.csv")
 
     def resume(self, path: Path) -> None:
-        progress = load_checkpoint(path, self.model, self.optimizer, self.scheduler, self.device)
+        progress = load_checkpoint(path, self.model, self.optimizer, self.scheduler, self.device, self.scaler)
         progress.config = self.run_args
         self.progress = progress
         self.history.truncate(progress.step)
 
     def save(self, name: str) -> None:
-        save_checkpoint(self.out / name, self.model, self.optimizer, self.scheduler, self.progress)
+        save_checkpoint(self.out / name, self.model, self.optimizer, self.scheduler, self.progress, self.scaler)
 
     def validate(self, epoch: float) -> dict[str, float]:
         """Evaluates on the validation set, logs and plots, and saves best.pt on a new best total loss."""
         p = self.progress
         metrics = evaluate(
-            self.model, self.val_loader, self.device, self.config.max_val_batches, self.config.value_weight
+            self.model, self.val_loader, self.device, self.config.max_val_batches, self.config.value_weight, self.amp
         )
         self.history.add("val", p.step, epoch, metrics, time=time.time())
         plot_curves(self.history.rows, self.out / "curves.png")
@@ -169,12 +183,15 @@ class Trainer:
         return metrics
 
     def train_step(self, batch: dict[str, torch.Tensor]) -> Losses:
-        losses = compute_losses(self.model, batch, self.device, self.config.value_weight)
+        losses = compute_losses(self.model, batch, self.device, self.config.value_weight, self.amp)
         self.optimizer.zero_grad(set_to_none=True)
-        losses.total.backward()
+        # The scaler is a pass-through when amp is off.
+        self.scaler.scale(losses.total).backward()
         if self.config.grad_clip:
+            self.scaler.unscale_(self.optimizer)
             torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.config.grad_clip)
-        self.optimizer.step()
+        self.scaler.step(self.optimizer)
+        self.scaler.update()
         self.scheduler.step()
         self.progress.step += 1
         return losses.detach()
@@ -206,6 +223,7 @@ class Trainer:
             if cfg.save_every and p.step % cfg.save_every == 0:
                 p.batch_in_epoch = i + 1
                 self.save("last.pt")
+                print(f"  saved last.pt at step {p.step}")
 
     def fit(self) -> float:
         """Trains up to `config.epochs`, from wherever a resumed checkpoint left off.

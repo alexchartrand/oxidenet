@@ -67,6 +67,12 @@ def build_parser(*, suppress_defaults: bool = False) -> argparse.ArgumentParser:
         default=default(5000),
         help="also save last.pt every N steps, so an interrupted epoch resumes where it stopped (0: only at epoch end)",
     )
+    p.add_argument(
+        "--amp",
+        action=argparse.BooleanOptionalAction,
+        default=default(True),
+        help="mixed precision on CUDA (float16 autocast with a gradient scaler); --no-amp trains in float32",
+    )
     p.add_argument("--hidden", type=int, default=default(1024), help="width of the MLP's hidden layers")
     p.add_argument("--depth", type=int, default=default(2), help="number of hidden layers in the MLP")
     p.add_argument("--seed", type=int, default=default(0))
@@ -130,6 +136,7 @@ def run(argv: list[str] | None = None) -> int:
         value_weight=args.value_weight,
         num_workers=args.num_workers,
         save_every=args.save_every,
+        amp=args.amp,
     )
     trainer = Trainer(
         model, model.getOptimizer(), train_ds, val_ds, out, device, config, run_args=vars(args)

@@ -90,6 +90,7 @@ learning rate jumps back up a little.
 | `--value-weight F` | `0.5` | weight of the value loss in the total loss |
 | `--num-workers N` | `0` | DataLoader worker processes preparing training batches in the background while the GPU computes (0: in the main process) |
 | `--save-every N` | `5000` | also save `last.pt` every N steps, so an interrupted epoch resumes where it stopped (0: only at the end of each epoch) |
+| `--amp` / `--no-amp` | on | mixed precision on CUDA: float16 autocast with a gradient scaler (much faster on tensor-core GPUs such as the T4) |
 | `--hidden N` | `1024` | width of the MLP's hidden layers |
 | `--depth N` | `2` | number of hidden layers in the MLP |
 | `--seed N` | `0` | seed for weight init and data shuffling |
