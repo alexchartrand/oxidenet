@@ -55,6 +55,12 @@ def build_parser(*, suppress_defaults: bool = False) -> argparse.ArgumentParser:
         default=default(0.5),
         help="weight of the value loss: total loss = policy loss + value_weight * value loss",
     )
+    p.add_argument(
+        "--num-workers",
+        type=int,
+        default=default(0),
+        help="DataLoader worker processes preparing training batches in the background (0: in the main process)",
+    )
     p.add_argument("--seed", type=int, default=default(0))
     p.add_argument(
         "--resume",
@@ -114,6 +120,7 @@ def run(argv: list[str] | None = None) -> int:
         warmup_steps=args.warmup_steps,
         grad_clip=args.grad_clip,
         value_weight=args.value_weight,
+        num_workers=args.num_workers,
     )
     trainer = Trainer(
         model, model.getOptimizer(), train_ds, val_ds, out, device, config, run_args=vars(args)

@@ -103,6 +103,8 @@ class TrainConfig:
     """Max gradient norm (0: off)."""
     value_weight: float = 0.5
     """Weight of the value loss in the total loss (policy loss + value_weight * value loss)."""
+    num_workers: int = 0
+    """DataLoader worker processes preparing training batches in the background (0: in the main process)."""
 
 
 @dataclass
@@ -122,7 +124,10 @@ class Trainer:
 
     def __post_init__(self) -> None:
         pin = self.device.type == "cuda"
-        self.train_loader = DataLoader(self.train_ds, batch_size=None, pin_memory=pin)
+        # Workers are restarted each epoch (no persistent_workers) so they pick up set_epoch()'s new shuffle.
+        self.train_loader = DataLoader(
+            self.train_ds, batch_size=None, pin_memory=pin, num_workers=self.config.num_workers
+        )
         self.val_loader = DataLoader(self.val_ds, batch_size=None, pin_memory=pin)
         self.steps_per_epoch = len(self.train_ds)
         total = self.config.epochs * self.steps_per_epoch

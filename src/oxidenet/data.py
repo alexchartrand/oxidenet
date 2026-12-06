@@ -103,7 +103,9 @@ class OxgDataset(_iterable_dataset_base()):  # type: ignore[misc]
     Use it with `DataLoader(ds, batch_size=None)`. Each epoch is a new shuffle
     of every position; call `set_epoch(epoch)` before iterating (as with
     DistributedSampler) so each epoch, and every worker, sees the same order.
-    Batching is already parallel in Rust, so `num_workers=0` is usually enough.
+    Batching is already parallel in Rust; `num_workers > 0` additionally overlaps
+    it with the training step. Don't use `persistent_workers`: workers would keep
+    the epoch they started with, so every epoch would replay the same shuffle.
     """
 
     def __init__(

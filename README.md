@@ -31,6 +31,18 @@ scripts/setup_vm.sh
 It installs Rust, uv and the CUDA PyTorch environment. Then copy the training data from your
 machine, e.g. `gcloud compute scp output/otb.oxg <vm>:~/oxidenet/output/ --zone=<zone>`.
 
+Before training, load the data into the OS page cache (again after every reboot):
+
+```sh
+cat output/*.oxg > /dev/null
+```
+
+Training reads `.oxg` files through a memory map in shuffled order, i.e. one random 4 KB read per
+position. On a network-attached cloud disk that leaves the GPU and CPU idle, waiting on I/O
+(`iostat -x 1` shows high `%iowait` and `%util`). Reading the file once sequentially makes every
+later access hit RAM. It also works while a training is already running. This needs the data to
+fit in free RAM (`free -h`); otherwise put it on a local SSD.
+
 ## Training
 
 ```sh
@@ -75,6 +87,7 @@ learning rate jumps back up a little.
 | `--warmup-steps N` | `500` | linear learning-rate warmup, followed by cosine decay to 0 |
 | `--grad-clip F` | `1.0` | max gradient norm (0: off) |
 | `--value-weight F` | `0.5` | weight of the value loss in the total loss |
+| `--num-workers N` | `0` | DataLoader worker processes preparing training batches in the background while the GPU computes (0: in the main process) |
 | `--seed N` | `0` | seed for weight init and data shuffling |
 | `--resume PATH` | | checkpoint to resume from, with its run's settings |
 
