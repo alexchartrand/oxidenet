@@ -77,15 +77,15 @@ def iter_batches(
     (to resume an interrupted epoch).
     """
     n = len(positions)
-    order: NDArray[np.uint64]
+    # The order holds one index per position (every DataLoader worker has its own copy), so keep it
+    # as small as possible: uint32 while it fits, shuffled in place, widened to uint64 batch by batch.
+    order = np.arange(n, dtype=np.uint32 if n <= 2**32 else np.uint64)
     if shuffle:
-        order = np.random.default_rng(seed).permutation(n).astype(np.uint64)
-    else:
-        order = np.arange(n, dtype=np.uint64)
+        np.random.default_rng(seed).shuffle(order)
     end = n - n % batch_size if drop_last else n
     for k, start in enumerate(range(0, end, batch_size)):
         if k >= start_batch and k % num_shards == shard:
-            yield Batch(*positions.get_batch(order[start : start + batch_size]))
+            yield Batch(*positions.get_batch(order[start : start + batch_size].astype(np.uint64)))
 
 
 def _iterable_dataset_base() -> type:
