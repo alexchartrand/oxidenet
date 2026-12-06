@@ -91,6 +91,16 @@ def test_iter_batches_covers_epoch_once(oxg: Path) -> None:
     assert keys(batches) == keys(unshuffled) == keys(shards)
 
 
+def test_iter_batches_start_skips_batches(oxg: Path) -> None:
+    ps = PositionSet(oxg)
+    full = [b.policy.tolist() for b in iter_batches(ps, 1, seed=1)]
+    assert [b.policy.tolist() for b in iter_batches(ps, 1, seed=1, start_batch=4)] == full[4:]
+    shards = [
+        b.policy.tolist() for s in range(2) for b in iter_batches(ps, 1, seed=1, start_batch=3, shard=s, num_shards=2)
+    ]
+    assert sorted(shards) == sorted(full[3:])
+
+
 def test_bad_file(tmp_path: Path) -> None:
     bad = tmp_path / "bad.oxg"
     bad.write_bytes(b"nope")

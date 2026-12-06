@@ -15,6 +15,8 @@ class Checkpoint:
 
     epoch: int = 0
     """Completed epochs."""
+    batch_in_epoch: int = 0
+    """Batches done in the epoch in progress (non-zero for a checkpoint saved mid-epoch)."""
     step: int = 0
     best_val: float = float("inf")
     config: dict[str, Any] = field(default_factory=dict)
@@ -33,6 +35,7 @@ def save_checkpoint(
             "optimizer": optimizer.state_dict(),
             "scheduler": scheduler.state_dict(),
             "epoch": progress.epoch,
+            "batch_in_epoch": progress.batch_in_epoch,
             "step": progress.step,
             "best_val": progress.best_val,
             "args": progress.config,
@@ -55,7 +58,13 @@ def load_checkpoint(
         optimizer.load_state_dict(ckpt["optimizer"])
     if scheduler is not None:
         scheduler.load_state_dict(ckpt["scheduler"])
-    return Checkpoint(ckpt["epoch"], ckpt["step"], ckpt["best_val"], ckpt.get("args", {}))
+    return Checkpoint(
+        epoch=ckpt["epoch"],
+        batch_in_epoch=ckpt.get("batch_in_epoch", 0),
+        step=ckpt["step"],
+        best_val=ckpt["best_val"],
+        config=ckpt.get("args", {}),
+    )
 
 
 def read_run_args(path: Path) -> dict[str, Any]:

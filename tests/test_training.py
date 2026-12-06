@@ -1,10 +1,14 @@
+from pathlib import Path
+
 import pytest
 
 torch = pytest.importorskip("torch")
 
 from oxidenet.game import NUM_PLANES, POLICY_SIZE  # noqa: E402
 from oxidenet.models import DRAW, LOSS, MLP, WIN, expected_score  # noqa: E402
-from oxidenet.training import Meter, compute_losses  # noqa: E402
+from oxidenet.data import OxgDataset  # noqa: E402
+from oxidenet.training import Meter, TrainConfig, Trainer, compute_losses  # noqa: E402
+from test_data import FOOLS_MATE, _write_oxg  # noqa: E402
 
 
 def make_batch(n: int = 6) -> dict[str, torch.Tensor]:
@@ -45,3 +49,42 @@ def test_meter_summary() -> None:
     assert meter.n == 12
     assert m["loss"] == pytest.approx(m["policy_loss"] + m["value_loss"])
     assert 0 <= m["value_acc"] <= 1 and 0 <= m["top1"] <= m["top5"] <= 1
+
+
+def make_trainer(data: Path, out: Path, save_every: int = 0) -> Trainer:
+    torch.manual_seed(0)
+    model = MLP(hidden=16, depth=1)
+    ds = OxgDataset(data, batch_size=1)
+    config = TrainConfig(epochs=2, warmup_steps=2, save_every=save_every, log_every=1000)
+    return Trainer(model, model.getOptimizer(), ds, ds, out, torch.device("cpu"), config)
+
+
+def test_resume_mid_epoch_matches_uninterrupted_run(tmp_path: Path) -> None:
+    data = tmp_path / "games.oxg"
+    _write_oxg(data, [(FOOLS_MATE, 1500, 2)])
+
+    reference = make_trainer(data, tmp_path / "ref")
+    reference.fit()
+
+    # 4 positions per epoch: interrupt the second epoch after its third batch, with a save after the first.
+    interrupted = make_trainer(data, tmp_path / "run", save_every=5)
+    step = interrupted.train_step
+
+    def crash_at_7(batch: dict[str, torch.Tensor]):
+        if interrupted.progress.step == 7:
+            raise KeyboardInterrupt
+        return step(batch)
+
+    interrupted.train_step = crash_at_7  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        interrupted.fit()
+
+    resumed = make_trainer(data, tmp_path / "run", save_every=5)
+    resumed.resume(tmp_path / "run" / "last.pt")
+    assert (resumed.progress.epoch, resumed.progress.batch_in_epoch, resumed.progress.step) == (1, 1, 5)
+    assert max(r["step"] for r in resumed.history.rows) <= 5
+    resumed.fit()
+
+    assert resumed.progress.step == reference.progress.step == 8
+    for a, b in zip(reference.model.state_dict().values(), resumed.model.state_dict().values()):
+        torch.testing.assert_close(a, b)

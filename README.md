@@ -60,16 +60,17 @@ Each run writes to `runs/<timestamp>/` (or `--out`):
 
 | File | Contents |
 |---|---|
-| `last.pt` | checkpoint at the end of the latest epoch (model, optimizer, scheduler, progress) |
+| `last.pt` | latest checkpoint, saved every `--save-every` steps and at the end of each epoch (model, optimizer, scheduler, progress) |
 | `best.pt` | checkpoint with the lowest validation total loss so far |
 | `metrics.csv` | one row per training log / validation: total, policy and value losses, top-1 / top-5 move accuracy, win / draw / loss accuracy, learning rate |
 | `curves.png` | policy / value loss and accuracy curves, redrawn after every validation |
 
-Resume an interrupted run with `--resume runs/<timestamp>/last.pt` (it restarts the interrupted
-epoch and keeps writing to the checkpoint's directory). The run's settings are restored from the
-checkpoint, so no other option is needed. Options given alongside `--resume` override the saved
-ones, except those that define the data split and learning-rate schedule (`--data`, `--min-elo`,
-`--val-fraction`, `--batch-size`, `--seed`, `--warmup-steps`): changing those is an error. A larger
+Resume an interrupted run with `--resume runs/<timestamp>/last.pt` (it continues the interrupted
+epoch after the last saved batch and keeps writing to the checkpoint's directory). The run's
+settings are restored from the checkpoint, so no other option is needed. Options given alongside `--resume` override the saved
+ones, except those that define the data split, learning-rate schedule and layer sizes (`--data`,
+`--min-elo`, `--val-fraction`, `--batch-size`, `--seed`, `--warmup-steps`, `--hidden`, `--depth`):
+changing those is an error. A larger
 `--epochs` extends the run, but the cosine decay is then stretched over the new total, so the
 learning rate jumps back up a little.
 
@@ -88,6 +89,9 @@ learning rate jumps back up a little.
 | `--grad-clip F` | `1.0` | max gradient norm (0: off) |
 | `--value-weight F` | `0.5` | weight of the value loss in the total loss |
 | `--num-workers N` | `0` | DataLoader worker processes preparing training batches in the background while the GPU computes (0: in the main process) |
+| `--save-every N` | `5000` | also save `last.pt` every N steps, so an interrupted epoch resumes where it stopped (0: only at the end of each epoch) |
+| `--hidden N` | `1024` | width of the MLP's hidden layers |
+| `--depth N` | `2` | number of hidden layers in the MLP |
 | `--seed N` | `0` | seed for weight init and data shuffling |
 | `--resume PATH` | | checkpoint to resume from, with its run's settings |
 

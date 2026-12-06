@@ -67,6 +67,17 @@ class History:
                     history.rows.append({k: v if k == "split" else float(v) for k, v in r.items() if v != ""})
         return history
 
+    def truncate(self, step: int) -> None:
+        """Drops the rows logged after `step` (by a run resumed from a checkpoint at `step`) and rewrites the file."""
+        kept = [r for r in self.rows if float(r["step"]) <= step]
+        if len(kept) == len(self.rows):
+            return
+        self.rows = kept
+        with self.path.open("w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=self.FIELDS, extrasaction="ignore")
+            w.writeheader()
+            w.writerows(kept)
+
     def add(self, split: str, step: int, epoch: float, metrics: dict[str, float], **extra: float) -> None:
         row: Row = {"split": split, "step": step, "epoch": round(epoch, 4), **metrics, **extra}
         self.rows.append(row)

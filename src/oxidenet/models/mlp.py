@@ -12,13 +12,13 @@ class MLP(nn.Module):
     """Shared fully connected trunk with two heads: policy logits over POLICY_SIZE moves and
     value logits over (win, draw, loss) for the side to move."""
 
-    def __init__(self, hidden=1024, depth=2, dropout=0.1, value_hidden=128):
+    def __init__(self, hidden=1024, depth=2, value_hidden=128):
         super(MLP, self).__init__()
         layers: list[nn.Module] = [nn.Flatten()]
         in_f = NUM_PLANES * 8 * 8
 
         for _ in range(depth):
-            layers += [nn.Linear(in_f, hidden), nn.ReLU(), nn.Dropout(dropout)]
+            layers += [nn.Linear(in_f, hidden), nn.ReLU()]
             in_f = hidden
 
         self.trunk = nn.Sequential(*layers)

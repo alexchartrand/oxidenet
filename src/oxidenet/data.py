@@ -66,12 +66,15 @@ def iter_batches(
     drop_last: bool = False,
     shard: int = 0,
     num_shards: int = 1,
+    start_batch: int = 0,
 ) -> Iterator[Batch]:
     """One epoch over every position in `positions`.
 
     With `shuffle`, the order is a fresh permutation of all positions for each
     `seed`. Batch k goes to shard `k % num_shards`, so DataLoader workers (or
     distributed ranks) given the same seed split one epoch without overlap.
+    The first `start_batch` batches of the epoch are skipped without being built
+    (to resume an interrupted epoch).
     """
     n = len(positions)
     order: NDArray[np.uint64]
@@ -81,7 +84,7 @@ def iter_batches(
         order = np.arange(n, dtype=np.uint64)
     end = n - n % batch_size if drop_last else n
     for k, start in enumerate(range(0, end, batch_size)):
-        if k % num_shards == shard:
+        if k >= start_batch and k % num_shards == shard:
             yield Batch(*positions.get_batch(order[start : start + batch_size]))
 
 
@@ -134,6 +137,7 @@ class OxgDataset(_iterable_dataset_base()):  # type: ignore[misc]
         self.split = split
         self.val_fraction = val_fraction
         self.epoch = 0
+        self.start_batch = 0
         self.positions = self._open()
 
     def _open(self) -> PositionSet:
@@ -145,8 +149,10 @@ class OxgDataset(_iterable_dataset_base()):  # type: ignore[misc]
             val_fraction=self.val_fraction,
         )
 
-    def set_epoch(self, epoch: int) -> None:
+    def set_epoch(self, epoch: int, start_batch: int = 0) -> None:
+        """Shuffle of `epoch`, skipping its first `start_batch` batches (to resume mid-epoch)."""
         self.epoch = epoch
+        self.start_batch = start_batch
 
     def __len__(self) -> int:
         """Batches per epoch."""
@@ -167,6 +173,7 @@ class OxgDataset(_iterable_dataset_base()):  # type: ignore[misc]
             drop_last=self.drop_last,
             shard=shard,
             num_shards=num_shards,
+            start_batch=self.start_batch,
         )
         for b in batches:
             # torch has no uint16 ops on most backends; widen the Elos.

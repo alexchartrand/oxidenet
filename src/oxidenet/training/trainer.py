@@ -105,6 +105,8 @@ class TrainConfig:
     """Weight of the value loss in the total loss (policy loss + value_weight * value loss)."""
     num_workers: int = 0
     """DataLoader worker processes preparing training batches in the background (0: in the main process)."""
+    save_every: int = 0
+    """Also save last.pt every N steps, so an interrupted epoch resumes where it stopped (0: only at epoch end)."""
 
 
 @dataclass
@@ -142,6 +144,7 @@ class Trainer:
         progress = load_checkpoint(path, self.model, self.optimizer, self.scheduler, self.device)
         progress.config = self.run_args
         self.progress = progress
+        self.history.truncate(progress.step)
 
     def save(self, name: str) -> None:
         save_checkpoint(self.out / name, self.model, self.optimizer, self.scheduler, self.progress)
@@ -178,9 +181,10 @@ class Trainer:
 
     def train_epoch(self, epoch: int) -> None:
         cfg, p = self.config, self.progress
-        self.train_ds.set_epoch(epoch)
+        start = p.batch_in_epoch
+        self.train_ds.set_epoch(epoch, start)
         meter, t0 = Meter(), time.time()
-        for i, batch in enumerate(self.train_loader):
+        for i, batch in enumerate(self.train_loader, start):
             meter.update(self.train_step(batch))
             at = epoch + (i + 1) / self.steps_per_epoch
 
@@ -199,16 +203,21 @@ class Trainer:
             if cfg.val_every and p.step % cfg.val_every == 0:
                 self.validate(at)
 
+            if cfg.save_every and p.step % cfg.save_every == 0:
+                p.batch_in_epoch = i + 1
+                self.save("last.pt")
+
     def fit(self) -> float:
         """Trains up to `config.epochs`, from wherever a resumed checkpoint left off.
 
-        last.pt is saved at epoch boundaries, so resuming restarts the interrupted epoch.
-        Returns the best validation loss.
+        last.pt is saved at epoch boundaries and every `config.save_every` steps; resuming
+        continues the interrupted epoch after its last saved batch. Returns the best validation loss.
         """
         self.model.train()
         for epoch in range(self.progress.epoch, self.config.epochs):
             self.train_epoch(epoch)
             self.progress.epoch = epoch + 1
+            self.progress.batch_in_epoch = 0
             self.validate(epoch + 1)
             self.save("last.pt")
         return self.progress.best_val

@@ -6,7 +6,7 @@ Each run writes to runs/<timestamp>/ (or --out):
     last.pt / best.pt   checkpoints (model, optimizer, scheduler, progress); best = lowest val total loss
     metrics.csv         one row per log / validation step
     curves.png          loss and accuracy curves, redrawn after every validation
-Resume an interrupted run with --resume runs/<timestamp>/last.pt.
+Resume an interrupted run with --resume runs/<timestamp>/last.pt (saved every --save-every steps).
 """
 
 from __future__ import annotations
@@ -23,8 +23,8 @@ from oxidenet.models import MLP
 from oxidenet.training import TrainConfig, Trainer, read_run_args
 
 
-# Settings that define the data split and LR schedule: fixed for the life of a run.
-RESUME_LOCKED = ("data", "min_elo", "val_fraction", "batch_size", "seed", "warmup_steps")
+# Settings that define the data split, LR schedule and layer sizes: fixed for the life of a run.
+RESUME_LOCKED = ("data", "min_elo", "val_fraction", "batch_size", "seed", "warmup_steps", "hidden", "depth")
 
 
 def build_parser(*, suppress_defaults: bool = False) -> argparse.ArgumentParser:
@@ -61,6 +61,14 @@ def build_parser(*, suppress_defaults: bool = False) -> argparse.ArgumentParser:
         default=default(0),
         help="DataLoader worker processes preparing training batches in the background (0: in the main process)",
     )
+    p.add_argument(
+        "--save-every",
+        type=int,
+        default=default(5000),
+        help="also save last.pt every N steps, so an interrupted epoch resumes where it stopped (0: only at epoch end)",
+    )
+    p.add_argument("--hidden", type=int, default=default(1024), help="width of the MLP's hidden layers")
+    p.add_argument("--depth", type=int, default=default(2), help="number of hidden layers in the MLP")
     p.add_argument("--seed", type=int, default=default(0))
     p.add_argument(
         "--resume",
@@ -111,7 +119,7 @@ def run(argv: list[str] | None = None) -> int:
     else:
         out = Path("runs") / datetime.now().strftime("%Y%m%d-%H%M%S")
 
-    model = MLP().to(device)
+    model = MLP(hidden=args.hidden, depth=args.depth).to(device)
     config = TrainConfig(
         epochs=args.epochs,
         val_every=args.val_every,
@@ -121,6 +129,7 @@ def run(argv: list[str] | None = None) -> int:
         grad_clip=args.grad_clip,
         value_weight=args.value_weight,
         num_workers=args.num_workers,
+        save_every=args.save_every,
     )
     trainer = Trainer(
         model, model.getOptimizer(), train_ds, val_ds, out, device, config, run_args=vars(args)
@@ -128,7 +137,10 @@ def run(argv: list[str] | None = None) -> int:
     if args.resume:
         trainer.resume(args.resume)
         settings = ", ".join(f"{k}={v}" for k, v in vars(args).items() if k not in ("resume", "out"))
-        print(f"resuming {args.resume} at epoch {trainer.progress.epoch}, step {trainer.progress.step}: {settings}")
+        p = trainer.progress
+        print(
+            f"resuming {args.resume} at epoch {p.epoch} batch {p.batch_in_epoch}, step {p.step}: {settings}"
+        )
 
     n_params = sum(p.numel() for p in model.parameters())
     print(f"device {device} | {n_params / 1e6:.1f}M params | run dir {out}")

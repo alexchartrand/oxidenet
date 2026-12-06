@@ -30,3 +30,8 @@ def test_resume_options_override_saved(ckpt: Path) -> None:
 def test_resume_rejects_changing_the_split(ckpt: Path) -> None:
     with pytest.raises(SystemExit):
         parse_args(["--resume", str(ckpt), "--min-elo", "1500"])
+
+
+def test_resume_rejects_changing_layer_sizes(ckpt: Path) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(["--resume", str(ckpt), "--hidden", "2048"])
