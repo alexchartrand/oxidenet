@@ -3,8 +3,9 @@
     uv run oxidenet-uci runs/<timestamp>/best.pt
 
 There is no search: each move is the network's most likely legal move (or one sampled from its
-policy when the Temperature option is above 0). The value head's evaluation of the position is
-reported as `info score cp` before each `bestmove`. Point the GUI at the `oxidenet-uci` script in the
+policy when the Temperature option is above 0), except that a mate in one is always played and
+moves that stalemate the opponent are avoided. The value head's evaluation of the position is
+reported as `info score cp` (or `score mate 1`) before each `bestmove`. Point the GUI at the `oxidenet-uci` script in the
 virtual environment (.venv/bin/oxidenet-uci) with the checkpoint as its argument.
 """
 
@@ -54,17 +55,37 @@ class Engine:
         for move in moves:
             self.game.make_move(move)
 
+    def check_moves(self, moves: list[str]) -> tuple[str | None, list[bool]]:
+        """(a move among `moves` that mates at once or None, whether each move stalemates the opponent)."""
+        stalemates = []
+        for move in moves:
+            self.game.make_move(move)
+            mate, stalemate = self.game.is_checkmate(), self.game.is_stalemate()
+            self.game.unmake_move()
+            if mate:
+                return move, []
+            stalemates.append(stalemate)
+        return None, stalemates
+
     @torch.inference_mode()
-    def think(self) -> tuple[str | None, int]:
-        """(move to play or None if the side to move has no legal move, evaluation in centipawns for
-        the side to move)."""
+    def think(self) -> tuple[str | None, str]:
+        """(move to play or None if the side to move has no legal move, UCI score for the side to
+        move: `cp <centipawns>` from the value head, or `mate 1`).
+
+        A mate in one is always played, and moves that stalemate the opponent are only played when
+        every legal move does; otherwise the move comes from the policy."""
+        moves = self.game.legal_moves()
+        mate, stalemates = self.check_moves(moves)
+        if mate is not None:
+            return mate, "mate 1"
         x = torch.from_numpy(self.game.encode()).to(self.device).float().unsqueeze(0)
         policy, value = self.model(x)
-        score = centipawns(float(expected_score(value[0])))
-        moves = self.game.legal_moves()
+        score = f"cp {centipawns(float(expected_score(value[0])))}"
         if not moves:
             return None, score
         logits = policy[0, self.game.legal_move_indices()]
+        if not all(stalemates):
+            logits = logits.masked_fill(torch.tensor(stalemates), float("-inf"))
         if self.temperature > 0:
             i = int(torch.multinomial(torch.softmax(logits / self.temperature, 0), 1))
         else:
@@ -124,7 +145,7 @@ def uci_loop(engine: Engine, inp: TextIO = sys.stdin, out: TextIO = sys.stdout) 
             if move is None:
                 send("bestmove 0000")
             else:
-                send(f"info depth 1 score cp {score} pv {move}")
+                send(f"info depth 1 score {score} pv {move}")
                 send(f"bestmove {move}")
         elif cmd == "quit":
             return

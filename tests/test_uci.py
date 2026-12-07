@@ -58,6 +58,26 @@ def test_no_legal_move(engine: Engine) -> None:
     assert out == ["bestmove 0000"]
 
 
+def test_plays_mate_in_one(engine: Engine) -> None:
+    # Back-rank mate: Ra8#.
+    out = run(engine, "position fen 6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1", "go")
+    assert out == ["info depth 1 score mate 1 pv a1a8", "bestmove a1a8"]
+
+
+def test_avoids_stalemate(engine: Engine) -> None:
+    # Black's king alone on a8: Qc7, for one, leaves it no move.
+    fen = "k7/8/1Q6/8/8/8/8/7K w - - 0 1"
+    engine.set_position(fen, [])
+    engine.temperature = 5.0
+    _, stalemates = engine.check_moves(engine.game.legal_moves())
+    assert any(stalemates)
+    for _ in range(50):
+        move, _ = engine.think()
+        game = Game(fen)
+        game.make_move(move)
+        assert not game.is_stalemate()
+
+
 def test_load_model_reads_layer_sizes(tmp_path: Path) -> None:
     model = MLP(hidden=64, depth=3)
     path = tmp_path / "best.pt"
