@@ -208,24 +208,96 @@ plateaus near human level whatever its shape. DeepMind's "Grandmaster-Level Ches
 Without Search" (2024, a plain transformer, ~2895 Lichess blitz Elo against humans)
 found per-move value prediction beat imitating the best move.
 
-- **Stage A: Leela's public training data.** Zero-knowledge self-play (fits "no
+#### Role of the human DB
+
+Use it for its **positions**, not its move labels.
+
+- A short human-DB run only to check the LoopNet pipeline (Plan step 1). Not a
+  strength step: it teaches human habits and human-level values that later stages
+  must unlearn. AlphaZero found that starting from zero ended up stronger than
+  starting from human games, given enough compute.
+- The 13M games are a pool of realistic, varied positions: positions to label with
+  an engine (stage A) and starting positions for self-play (stage C).
+
+#### Why not plain self-play
+
+Self-play only improves a network if something during training plays better than
+the network. In AlphaZero that's MCTS: the search picks better moves than the raw
+policy, and the network learns to copy it. Without search, self-play with a policy
+gradient is slow and unstable for chess. Since play time is search-free, the
+network has to learn what the search would find so it doesn't need to search when
+it plays. That's also what the looped block is for.
+
+From scratch it's also out of budget: AlphaZero used ~44M self-play games on
+thousands of TPUs. Start self-play from a network that is already strong.
+
+#### Stages
+
+- **Stage A: Stockfish action values.** Most strength per dollar.
+  - DeepMind released the dataset behind "Grandmaster-Level Chess Without Search"
+    (ChessBench): ~10M Lichess games with a Stockfish score for every legal move.
+    Believed Apache-2.0; check the license. Fits the per-move Q head directly.
+  - Policy target: softmax over the per-move scores (or play the argmax of the Q
+    head). The paper found per-move values beat imitating the best move.
+  - Optionally add our own labels on human-DB positions: Stockfish multipv at low
+    depth on cheap spot CPU VMs.
+- **Stage B: Leela's public training data.** Zero-knowledge self-play (fits "no
   human heuristics"). Each position has a soft policy target (MCTS visit shares),
   a WDL target and plies-left. Needs a Rust converter from Leela's chunk format:
   map its 1858-move policy to our 64×64 + 72 layout and keep only the current
   position of its 8-position history (it is also side-to-move relative). Check the
-  data's license.
-- **Stage B: Stockfish action values.** Multipv, low depth, on a subset of positions,
-  on cheap spot CPU VMs. Gives targets for the per-move Q head.
-- **Stage C: expert iteration.** MCTS in Rust on top of the move generator, driven by
-  our network, at training time only; the network distills the search's improved
-  targets. The only stage that can go past its teachers; do it last.
+  data's license. Combine with stage A or use only one; comparing A vs B vs A+B is
+  a cheap, informative experiment.
+- **Stage C: expert iteration (self-play with training-time search).** Search in
+  Rust on top of the move generator, driven by our network; the network distills
+  the search's improved targets. The only stage that can go past its teachers; do
+  it last, starting from the stage A/B network.
+  - **Gumbel AlphaZero** (Danihelka et al. 2022) instead of classic MCTS: still
+    improves the policy with 8–32 simulations per move instead of hundreds.
+    Matters on one GPU.
+  - **Playout-cap randomization** (KataGo): most moves use a cheap search, ~25% a
+    full search, and only full-search positions become policy targets. Several
+    times more games for the same compute.
+  - **Value target:** the search's value mixed with the game result. Much less
+    noisy than one game's WDL.
+  - **Opening diversity:** start games from random human-DB positions (or a book)
+    and play the first moves with some temperature, so games don't all look alike.
+  - **Anchoring:** keep a small share of stage A data in each batch, or a KL penalty
+    toward the stage A/B model, so self-play doesn't drift or collapse early.
+  - **Replay buffer** of the last N generations; promote a new network only if it
+    beats the current one in a match (SPRT).
+
+#### LoopNet-specific ideas
+
+- **Tie the loop count T to search depth:** train iteration t against a search with
+  more simulations as t grows, so "think longer" means "act like a bigger search".
+- **Hard positions:** keep the positions where the raw policy and the search
+  disagree most and oversample them. That's where a search-free engine loses games.
+- **Lichess puzzles as training data** with forced-line targets, kept disjoint from
+  the puzzles used for evaluation.
+- **Per-move opponent-reply head (training only).** The loop never flips the board
+  or plays a move: every iteration reruns attention over the same square and move
+  tokens, from the side to move's view. Alternating sides would mean applying a
+  candidate move and evaluating the child position, which is search and is ruled
+  out at play time. Instead, give each move token an extra output that predicts the
+  opponent's best reply to that move (a distribution over POLICY_SIZE, or
+  from-square + to-square logits to keep it cheap). It is a training signal only,
+  ignored at play time. It pushes the "what do they answer" reasoning into the
+  move tokens.
+  - Targets: in stage C the search tree has the replies for every expanded child.
+    In stage A, label the reply with Stockfish (one extra search per child, so only
+    on a subset of positions or on the top few moves). From game data you only get
+    the reply to the move actually played, which is the KataGo-style auxiliary head
+    listed under "Later".
+  - Mask the loss to moves that have a target. Check that it helps with an ablation
+    (puzzle accuracy vs T, with and without the head).
 
 ### Model size and GPU (GCP)
 
 | Step | Model | Purpose | GPU |
 |---|---|---|---|
 | 1 | ~5–10M params (d=256, 8 layers, T ≤ 4) | debug, ablations | L4 (24 GB) |
-| 2 | ~25–50M (d=512, 12 layers) | first serious run on Leela data | L4 or A100 40GB |
+| 2 | ~25–50M (d=512, 12 layers) | first serious run on stage A/B data | L4 or A100 40GB |
 | 3 | 100M+ | only if step 2 still improves with more data | A100 80GB / H100 |
 
 Use spot VMs (checkpoints are saved mid-epoch). With 64-token transformers the data
@@ -244,9 +316,10 @@ VM enough CPU and RAM. Each extra loop iteration costs inference time.
 
 1. The model in PyTorch (`oxidenet.models.loopnet`), trained on the existing human
    data only to check the pipeline and compare with the MLP's top-1.
-2. Leela data converter in Rust; first real run on an L4.
+2. Stockfish action values (stage A, ChessBench) and/or the Leela data converter in
+   Rust (stage B); first real run on an L4.
 3. Puzzle evaluation and the T ablation.
-4. Stockfish action values (stage B), then expert iteration (stage C).
+4. Expert iteration (stage C) with Gumbel search, starting from the step 2 network.
 
 ## Source data: what the Lumbras OTB database contains
 
