@@ -66,10 +66,15 @@ class LoopNet(nn.Module):
         iterations: int = 4,
         ff_mult: int = 2,
         value_hidden: int = 128,
+        loop_chunks: int = 4,
     ) -> None:
         super().__init__()
         self.iterations = iterations
         """Training: maximum iterations per batch. Eval: iterations run (can exceed the training maximum)."""
+        self.loop_chunks = loop_chunks
+        """Batches are sorted by legal-move count and refined in up to this many chunks, to cut padding."""
+        self.min_chunk_size = 128
+        """Smaller chunks would leave the GPU underused; small batches run as a single chunk."""
         self.dim = dim
 
         # Square transformer.
@@ -128,7 +133,6 @@ class LoopNet(nn.Module):
         Eval mode: (policy logits (N, POLICY_SIZE), value logits (N, 3)) after `iterations`
         (default self.iterations). Training mode: the same for every iteration 0..T stacked on a
         leading axis, (T + 1, N, POLICY_SIZE) and (T + 1, N, 3), T random in 1..self.iterations."""
-        n = x.shape[0]
         if self.training:
             steps = int(torch.randint(1, self.iterations + 1, ()))
         else:
@@ -139,13 +143,39 @@ class LoopNet(nn.Module):
             h = layer(h)
         h = self.enc_norm(h)
 
-        # Legal moves first, padded to the batch's largest move count.
+        # The move tokens are padded to the largest move count of each chunk. Sorting the batch by
+        # move count first makes the chunks' counts similar, so far fewer padding tokens go through
+        # the looped block (each position's result is unchanged: padding is masked out).
         counts = legal.sum(1)
+        chunks = max(1, min(self.loop_chunks, x.shape[0] // self.min_chunk_size))
+        if chunks == 1:
+            policies, values = self.refine(h, legal, counts, steps)
+        else:
+            order = counts.argsort()
+            parts = [
+                self.refine(h[c], legal[c], counts[c], steps) for c in order.tensor_split(chunks)
+            ]
+            inverse = order.argsort()
+            policies = torch.cat([p for p, _ in parts], dim=-2)[..., inverse, :]
+            values = torch.cat([v for _, v in parts], dim=-2)[..., inverse, :]
+        if self.training:
+            return policies, values
+        return policies[-1], values[-1]
+
+    def refine(
+        self, h: torch.Tensor, legal: torch.Tensor, counts: torch.Tensor, steps: int
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Looped refinement of the legal moves, from the encoded squares h (N, 64, dim).
+
+        Training mode: every iteration 0..steps stacked, (steps + 1, N, POLICY_SIZE) policy logits and
+        (steps + 1, N, 3) value logits. Eval mode: only the last iteration, (1, N, POLICY_SIZE) and (1, N, 3)."""
+        n = h.shape[0]
+        # Legal moves first, padded to the largest move count.
         m = max(int(counts.max()), 1)
         idx = legal.float().topk(m, dim=1, sorted=False).indices  # (N, M)
-        pad = torch.arange(m, device=x.device) >= counts[:, None]  # True: padding slot
+        pad = torch.arange(m, device=h.device) >= counts[:, None]  # True: padding slot
 
-        rows = torch.arange(n, device=x.device)[:, None]
+        rows = torch.arange(n, device=h.device)[:, None]
         moves = (
             self.move_from(h[rows, self.move_from_sq[idx]])
             + self.move_to(h[rows, self.move_to_sq[idx]])
@@ -167,13 +197,11 @@ class LoopNet(nn.Module):
             outputs = outputs[-1:]
         policies, values = [], []
         for move_logits, value in outputs:
-            policy = torch.full((n, POLICY_SIZE), float("-inf"), device=x.device)
+            policy = torch.full((n, POLICY_SIZE), float("-inf"), device=h.device)
             policy.scatter_(1, idx, move_logits.float().masked_fill(pad, float("-inf")))
             policies.append(policy)
             values.append(value)
-        if self.training:
-            return torch.stack(policies), torch.stack(values)
-        return policies[0], values[0]
+        return torch.stack(policies), torch.stack(values)
 
     def getOptimizer(self) -> optim.Optimizer:
         return optim.AdamW(self.parameters(), lr=5e-4, weight_decay=0.01)

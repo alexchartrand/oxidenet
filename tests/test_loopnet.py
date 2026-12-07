@@ -80,6 +80,30 @@ def test_padding_does_not_change_the_output(iterations: int) -> None:
         torch.testing.assert_close(b[:1], a, rtol=1e-4, atol=1e-5)
 
 
+@pytest.mark.parametrize("training", [False, True])
+def test_chunked_refinement_matches_a_single_chunk(training: bool) -> None:
+    # Positions with different move counts, not in move-count order, so sorting reorders them.
+    fens = [
+        PROMOTIONS.format("w"),
+        Game().fen(),
+        "8/8/8/4k3/8/8/8/4K3 w - - 0 1",  # kings only: 5 moves
+        PROMOTIONS.format("b"),
+        "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+    ]
+    x, legal = inputs(*fens)
+    torch.manual_seed(0)
+    net = small_net().train(training)
+    net.min_chunk_size = 1
+    outputs = {}
+    for chunks in (1, 3):
+        net.loop_chunks = chunks
+        torch.manual_seed(1)  # same random iteration count in training mode
+        outputs[chunks] = net(x, legal)
+    for single, chunked in zip(outputs[1], outputs[3]):
+        assert single.shape == chunked.shape
+        torch.testing.assert_close(chunked, single, rtol=1e-4, atol=1e-5)
+
+
 def test_deep_supervision_loss_and_backward() -> None:
     torch.manual_seed(0)
     x, legal = inputs(Game().fen(), PROMOTIONS.format("b"), PROMOTIONS.format("w"))

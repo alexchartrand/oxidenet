@@ -92,6 +92,13 @@ def build_parser(*, suppress_defaults: bool = False) -> argparse.ArgumentParser:
         default=default(True),
         help="mixed precision on CUDA (float16 autocast with a gradient scaler); --no-amp trains in float32",
     )
+    p.add_argument(
+        "--compile",
+        action=argparse.BooleanOptionalAction,
+        default=default(True),
+        help="torch.compile the model on CUDA (fuses small kernels, ~1.7x faster LoopNet training; "
+        "compiling takes a few minutes at the start); --no-compile runs eagerly",
+    )
     p.add_argument("--model", choices=("loopnet", "mlp"), default=default("loopnet"), help="network architecture")
     p.add_argument("--hidden", type=int, default=default(1024), help="mlp: width of the hidden layers")
     p.add_argument("--depth", type=int, default=default(2), help="mlp: number of hidden layers")
@@ -157,6 +164,10 @@ def run(argv: list[str] | None = None) -> int:
         out = Path("runs") / datetime.now().strftime("%Y%m%d-%H%M%S")
 
     model = build_model(vars(args)).to(device)
+    if args.compile and device.type == "cuda":
+        # In place, so state_dict keys (checkpoints) stay the same as without compiling. Dynamic
+        # shapes: the number of legal-move tokens changes with every batch.
+        model.compile(dynamic=True)
     config = TrainConfig(
         epochs=args.epochs,
         val_every=args.val_every,
