@@ -49,6 +49,11 @@ def compute_losses(
 ) -> Losses:
     """Policy cross-entropy over legal moves, plus value cross-entropy over the game result.
 
+    The model is called as `model(planes, legal)`. It may return one output per refinement
+    iteration stacked on a leading axis ((K, N, POLICY_SIZE) and (K, N, 3), LoopNet in training
+    mode): the losses are then averaged over the K iterations (deep supervision) and the logits
+    kept for the metrics are the last iteration's.
+
     With `amp` (CUDA only), the network runs in float16 autocast; the losses are computed in float32.
     """
     planes = batch["planes"].to(device, non_blocking=True).float()
@@ -57,13 +62,22 @@ def compute_losses(
     # Result for the side to move: 1 win, 0 draw, -1 loss -> classes WIN (0), DRAW (1), LOSS (2).
     value_target = 1 - batch["value"].to(device, non_blocking=True).long()
     with torch.autocast(device.type, dtype=torch.float16, enabled=amp and device.type == "cuda"):
-        policy_logits, value_logits = model(planes)
+        policy_logits, value_logits = model(planes, legal)
     policy_logits, value_logits = policy_logits.float(), value_logits.float()
+    if policy_logits.dim() == 2:
+        policy_logits, value_logits = policy_logits[None], value_logits[None]
+    steps = policy_logits.shape[0]
     policy_logits = policy_logits.masked_fill(~legal, float("-inf"))
-    p_loss = F.cross_entropy(policy_logits, policy_target)
-    v_loss = F.cross_entropy(value_logits, value_target)
+    p_loss = F.cross_entropy(policy_logits.flatten(0, 1), policy_target.repeat(steps))
+    v_loss = F.cross_entropy(value_logits.flatten(0, 1), value_target.repeat(steps))
     return Losses(
-        policy_logits, policy_target, value_logits, value_target, p_loss, v_loss, p_loss + value_weight * v_loss
+        policy_logits[-1],
+        policy_target,
+        value_logits[-1],
+        value_target,
+        p_loss,
+        v_loss,
+        p_loss + value_weight * v_loss,
     )
 
 

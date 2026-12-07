@@ -148,10 +148,105 @@ Original proposal:
 
 ### Phase 2: strongest
 
-1. Search (MCTS/PUCT) with the policy as prior and the value head as evaluation.
-2. Measure strength against Stockfish at fixed skill levels.
-3. Push past the data: Stockfish-labeled subset as soft targets and/or self-play
-   reinforcement learning starting from the Phase 1 weights.
+See "Phase 2: a search-free engine" below. Decided 2026-12-07: no search at play
+time; search and engines are allowed only to make training targets.
+
+## Phase 2: a search-free engine
+
+**Rule:** at play time the engine is one network evaluation per move (or a few
+looped iterations of it). No search tree, no hand-written evaluation. Search,
+Stockfish and Leela's self-play data are allowed at training time to produce
+better targets. Training runs on a GCP GPU VM sized to the model.
+
+### Architecture: square transformer + looped move refinement
+
+```
+board planes (18×8×8)
+      │
+64 square tokens ── transformer encoder (N layers)
+      │
+      ├─ bilinear policy prior: logit(from→to) = q_from · k_to   (64×64 "free" from attention,
+      │                         + a 3-way under-promotion offset per from-square)
+      │
+      └─ legal-move tokens: m = W_from·h_from + W_to·h_to + promo embedding
+             │
+             ▼
+   ┌── looped block (shared weights, run T times) ───────────────┐
+   │ joint attention over [64 square tokens + legal-move tokens]  │
+   │   move↔move  (moves compete, threats vs defences)            │
+   │   move↔square (each move "looks at" the board)               │
+   │ + the initial embeddings re-injected every iteration         │
+   └──────────────────────────────────────────────────────────────┘
+             │
+   per-move logit = prior + correction_t        board WDL from the square tokens
+```
+
+Why these choices:
+
+- **Transformer over squares, not a CNN.** A 3×3 conv needs ~7 layers to span the
+  board; sliders, pins and x-rays are long-range. Attention spans it in one layer.
+  Leela moved from ResNets to transformers for this.
+- **Bilinear 64×64 policy.** Same layout as `POLICY_SIZE`; Leela's attention policy
+  head works the same way. It is also the T = 0 output of the loop.
+- **Legal-move tokens, not a dense 64×64 grid.** ~35 legal moves per position vs
+  4096 grid cells: ~100× cheaper attention. Moves still see the whole board.
+- **Looped, weight-tied refinement ("think longer").** Trained with a random T per
+  batch and a loss on every iteration's output (deep supervision), so every
+  iteration count gives a usable answer. At play time T can go above the training
+  maximum: recurrent "deep thinking" nets (Schwarzschild et al. 2021, Bansal et al.
+  2022) extrapolate to harder problems with more iterations. Re-injecting the
+  initial embeddings each iteration keeps the position from being forgotten.
+
+Later: relative-position attention biases (Leela's smolgen), Elo / rule50 inputs,
+a per-move WDL (Q) head once there are per-move targets, auxiliary heads
+(opponent's reply, KataGo-style).
+
+### Training targets
+
+The target matters more than the architecture: trained on human games, the network
+plateaus near human level whatever its shape. DeepMind's "Grandmaster-Level Chess
+Without Search" (2024, a plain transformer, ~2895 Lichess blitz Elo against humans)
+found per-move value prediction beat imitating the best move.
+
+- **Stage A: Leela's public training data.** Zero-knowledge self-play (fits "no
+  human heuristics"). Each position has a soft policy target (MCTS visit shares),
+  a WDL target and plies-left. Needs a Rust converter from Leela's chunk format:
+  map its 1858-move policy to our 64×64 + 72 layout and keep only the current
+  position of its 8-position history (it is also side-to-move relative). Check the
+  data's license.
+- **Stage B: Stockfish action values.** Multipv, low depth, on a subset of positions,
+  on cheap spot CPU VMs. Gives targets for the per-move Q head.
+- **Stage C: expert iteration.** MCTS in Rust on top of the move generator, driven by
+  our network, at training time only; the network distills the search's improved
+  targets. The only stage that can go past its teachers; do it last.
+
+### Model size and GPU (GCP)
+
+| Step | Model | Purpose | GPU |
+|---|---|---|---|
+| 1 | ~5–10M params (d=256, 8 layers, T ≤ 4) | debug, ablations | L4 (24 GB) |
+| 2 | ~25–50M (d=512, 12 layers) | first serious run on Leela data | L4 or A100 40GB |
+| 3 | 100M+ | only if step 2 still improves with more data | A100 80GB / H100 |
+
+Use spot VMs (checkpoints are saved mid-epoch). With 64-token transformers the data
+loader can become the bottleneck: decode in Rust with several workers and give the
+VM enough CPU and RAM. Each extra loop iteration costs inference time.
+
+### Evaluation
+
+- **Puzzle accuracy vs T** on the Lichess puzzle database, by puzzle rating. If hard
+  puzzles improve as T goes 1 → 4 → 16, the loop is "seeing further". The key test.
+- **Matches against Elo-limited Stockfish** (`scripts/elo_match.sh`).
+- **Ablations at equal parameter count and compute:** looped vs non-looped, so a
+  gain isn't just a bigger network.
+
+### Plan
+
+1. The model in PyTorch (`oxidenet.models.loopnet`), trained on the existing human
+   data only to check the pipeline and compare with the MLP's top-1.
+2. Leela data converter in Rust; first real run on an L4.
+3. Puzzle evaluation and the T ablation.
+4. Stockfish action values (stage B), then expert iteration (stage C).
 
 ## Source data: what the Lumbras OTB database contains
 

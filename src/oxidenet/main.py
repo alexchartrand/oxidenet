@@ -1,6 +1,10 @@
 """Train the policy / value network on an .oxg file.
 
     uv run python -m oxidenet.main --data output/otb.oxg --epochs 10
+    uv run python -m oxidenet.main --model mlp --hidden 1024 --depth 2   # the Phase 1 MLP
+
+--model loopnet (default) is the search-free transformer with looped move refinement (brain.md,
+"Phase 2"); --model mlp the fully connected baseline.
 
 Each run writes to runs/<timestamp>/ (or --out):
     last.pt / best.pt   checkpoints (model, optimizer, scheduler, progress); best = lowest val total loss
@@ -19,12 +23,27 @@ from pathlib import Path
 import torch
 
 from oxidenet.data import OxgDataset
-from oxidenet.models import MLP
+from oxidenet.models import build_model
 from oxidenet.training import TrainConfig, Trainer, read_run_args
 
 
 # Settings that define the data split, LR schedule and layer sizes: fixed for the life of a run.
-RESUME_LOCKED = ("data", "min_elo", "val_fraction", "batch_size", "seed", "warmup_steps", "hidden", "depth")
+# (--iterations isn't locked: the looped block's weights are shared, so it can change between sessions.)
+RESUME_LOCKED = (
+    "data",
+    "min_elo",
+    "val_fraction",
+    "batch_size",
+    "seed",
+    "warmup_steps",
+    "model",
+    "hidden",
+    "depth",
+    "dim",
+    "heads",
+    "enc_layers",
+    "loop_layers",
+)
 
 
 def build_parser(*, suppress_defaults: bool = False) -> argparse.ArgumentParser:
@@ -73,8 +92,19 @@ def build_parser(*, suppress_defaults: bool = False) -> argparse.ArgumentParser:
         default=default(True),
         help="mixed precision on CUDA (float16 autocast with a gradient scaler); --no-amp trains in float32",
     )
-    p.add_argument("--hidden", type=int, default=default(1024), help="width of the MLP's hidden layers")
-    p.add_argument("--depth", type=int, default=default(2), help="number of hidden layers in the MLP")
+    p.add_argument("--model", choices=("loopnet", "mlp"), default=default("loopnet"), help="network architecture")
+    p.add_argument("--hidden", type=int, default=default(1024), help="mlp: width of the hidden layers")
+    p.add_argument("--depth", type=int, default=default(2), help="mlp: number of hidden layers")
+    p.add_argument("--dim", type=int, default=default(256), help="loopnet: token width")
+    p.add_argument("--heads", type=int, default=default(8), help="loopnet: attention heads")
+    p.add_argument("--enc-layers", type=int, default=default(6), help="loopnet: square transformer layers")
+    p.add_argument("--loop-layers", type=int, default=default(2), help="loopnet: layers in the looped block")
+    p.add_argument(
+        "--iterations",
+        type=int,
+        default=default(4),
+        help="loopnet: maximum iterations of the looped block per training batch (each batch draws 1..N)",
+    )
     p.add_argument("--seed", type=int, default=default(0))
     p.add_argument(
         "--resume",
@@ -96,6 +126,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     given = vars(build_parser(suppress_defaults=True).parse_args(argv))
     saved = {k: v for k, v in read_run_args(args.resume).items() if k in vars(args)}
+    saved.setdefault("model", "mlp")  # runs from before --model were MLPs
     for key in RESUME_LOCKED:
         if key in given and key in saved and given[key] != saved[key]:
             flag = "--" + key.replace("_", "-")
@@ -125,7 +156,7 @@ def run(argv: list[str] | None = None) -> int:
     else:
         out = Path("runs") / datetime.now().strftime("%Y%m%d-%H%M%S")
 
-    model = MLP(hidden=args.hidden, depth=args.depth).to(device)
+    model = build_model(vars(args)).to(device)
     config = TrainConfig(
         epochs=args.epochs,
         val_every=args.val_every,
@@ -150,7 +181,7 @@ def run(argv: list[str] | None = None) -> int:
         )
 
     n_params = sum(p.numel() for p in model.parameters())
-    print(f"device {device} | {n_params / 1e6:.1f}M params | run dir {out}")
+    print(f"device {device} | {args.model} | {n_params / 1e6:.1f}M params | run dir {out}")
     print(
         f"train: {train_ds.positions.num_games} games, {len(train_ds.positions)} positions, "
         f"{trainer.steps_per_epoch} steps/epoch | val: {val_ds.positions.num_games} games, "

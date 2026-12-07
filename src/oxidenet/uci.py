@@ -7,6 +7,9 @@ policy when the Temperature option is above 0), except that a mate in one is alw
 moves that stalemate the opponent are avoided. The value head's evaluation of the position is
 reported as `info score cp` (or `score mate 1`) before each `bestmove`. Point the GUI at the `oxidenet-uci` script in the
 virtual environment (.venv/bin/oxidenet-uci) with the checkpoint as its argument.
+
+For a looped network (--model loopnet), the Iterations option (or --iterations) sets how many times
+the refinement block runs per move: more iterations, more "thinking", slower moves.
 """
 
 from __future__ import annotations
@@ -20,15 +23,21 @@ from typing import TextIO
 import torch
 
 from oxidenet.game import STARTING_FEN, Game
-from oxidenet.models import MLP, expected_score
+from oxidenet.models import MLP, build_model, expected_score
 
 ENGINE_NAME = "OxideNET"
 ENGINE_AUTHOR = "Alexandre Chartrand"
 
 
-def load_model(path: Path, device: torch.device | str = "cpu") -> MLP:
-    """The network stored in a training checkpoint, in eval mode. Its layer sizes are read from the weights."""
-    state = torch.load(path, map_location=device, weights_only=False)["model"]
+def load_model(path: Path, device: torch.device | str = "cpu") -> torch.nn.Module:
+    """The network stored in a training checkpoint, in eval mode. A LoopNet is rebuilt from the run's
+    saved settings; an MLP's layer sizes are read from the weights."""
+    ckpt = torch.load(path, map_location=device, weights_only=False)
+    state, args = ckpt["model"], ckpt.get("args", {})
+    if args.get("model") == "loopnet":
+        model = build_model(args)
+        model.load_state_dict(state)
+        return model.to(device).eval()
     if "value.0.weight" not in state:
         raise ValueError(f"{path} was saved before the value head was added: retrain it")
     trunk = [k for k in state if k.startswith("trunk.") and k.endswith(".weight")]
@@ -79,7 +88,8 @@ class Engine:
         if mate is not None:
             return mate, "mate 1"
         x = torch.from_numpy(self.game.encode()).to(self.device).float().unsqueeze(0)
-        policy, value = self.model(x)
+        legal = torch.from_numpy(self.game.legal_mask()).to(self.device).unsqueeze(0)
+        policy, value = self.model(x, legal)
         score = f"cp {centipawns(float(expected_score(value[0])))}"
         if not moves:
             return None, score
@@ -119,6 +129,8 @@ def uci_loop(engine: Engine, inp: TextIO = sys.stdin, out: TextIO = sys.stdout) 
             send(f"id name {ENGINE_NAME}")
             send(f"id author {ENGINE_AUTHOR}")
             send("option name Temperature type string default 0")
+            if hasattr(engine.model, "iterations"):
+                send(f"option name Iterations type spin default {engine.model.iterations} min 0 max 64")
             send("uciok")
         elif cmd == "isready":
             send("readyok")
@@ -134,6 +146,11 @@ def uci_loop(engine: Engine, inp: TextIO = sys.stdin, out: TextIO = sys.stdout) 
                         engine.temperature = max(0.0, float(value))
                     except ValueError:
                         send(f"info string bad Temperature: {value}")
+                elif name.lower() == "iterations" and hasattr(engine.model, "iterations"):
+                    try:
+                        engine.model.iterations = max(0, int(value))
+                    except ValueError:
+                        send(f"info string bad Iterations: {value}")
         elif cmd == "position":
             try:
                 engine.set_position(*parse_position(args))
@@ -157,10 +174,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("checkpoint", type=Path, help="training checkpoint (best.pt or last.pt)")
     p.add_argument("--temperature", type=float, default=0.0, help="sample moves at this temperature (0: best move)")
     p.add_argument("--threads", type=int, default=1, help="PyTorch CPU threads")
+    p.add_argument(
+        "--iterations", type=int, default=None, help="looped networks: refinement iterations per move (default: as trained)"
+    )
     args = p.parse_args(argv)
 
     torch.set_num_threads(args.threads)
-    engine = Engine(load_model(args.checkpoint), temperature=args.temperature)
+    model = load_model(args.checkpoint)
+    if args.iterations is not None and hasattr(model, "iterations"):
+        model.iterations = max(0, args.iterations)
+    engine = Engine(model, temperature=args.temperature)
     uci_loop(engine)
     return 0
 
