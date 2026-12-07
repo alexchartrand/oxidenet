@@ -12,8 +12,12 @@ cd "$(dirname "$0")/.."
 step() { printf '\n==> %s\n' "$*"; }
 
 step "System packages"
-sudo apt-get update -qq
-sudo apt-get install -y -qq build-essential pkg-config curl git tmux
+# Containers often run as root without sudo installed.
+SUDO=""
+if [[ $EUID -ne 0 ]]; then SUDO="sudo"; fi
+export DEBIAN_FRONTEND=noninteractive
+$SUDO apt-get update -qq
+$SUDO apt-get install -y -qq build-essential pkg-config curl git tmux rsync
 
 step "Rust"
 if ! command -v cargo >/dev/null && [[ ! -x "$HOME/.cargo/bin/cargo" ]]; then
@@ -32,7 +36,7 @@ uv --version
 step "GPU driver"
 REQUIRED_CUDA="13.2"
 if command -v nvidia-smi >/dev/null; then
-    DRIVER_CUDA="$(nvidia-smi | grep -oP 'CUDA Version: \K[0-9.]+' || true)"
+    DRIVER_CUDA="$(nvidia-smi | grep -oP 'CUDA (UMD )?Version: \K[0-9.]+' || true)"
     echo "driver supports CUDA ${DRIVER_CUDA:-unknown}"
     if [[ -n "$DRIVER_CUDA" ]] && [[ "$(printf '%s\n' "$REQUIRED_CUDA" "$DRIVER_CUDA" | sort -V | head -n1)" != "$REQUIRED_CUDA" ]]; then
         echo "WARNING: the cu132 PyTorch wheels need a driver supporting CUDA >= $REQUIRED_CUDA;" \
