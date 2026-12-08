@@ -11,6 +11,7 @@ pub mod zobrist;
 mod magic;
 pub mod move_generator;
 pub mod pgn;
+pub mod tablebase;
 mod python;
 
 use pyo3::prelude::*;

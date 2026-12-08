@@ -57,11 +57,11 @@ See brain.md, "Endgames: learning to mate". Ordered by dependency.
 - [x] **Repetition filter in the UCI** (`src/oxidenet/uci.py`). When the value head
   says the side to move is winning, skip moves that recreate an earlier position of
   the game, unless every move does. Test with a KRRK position that cycled.
-- [ ] **DTM tablebase generator** (`rust/src/tablebase.rs`, core crate). Pawnless,
+- [x] **DTM tablebase generator** (`rust/src/tablebase.rs`, core crate). Pawnless,
   up to 4 pieces, index with the stronger king in the a1–d1–d4 triangle, 1 byte per
   position, forward iteration to a fixpoint with the legal-move generator, smallest
   endgames first so captures can read the smaller table. Build with `-j 2`.
-- [ ] **Tablebase self-check tests.** Longest mates: KQK 10, KRK 16, KBNK 33, KQKR 35
+- [x] **Tablebase self-check tests.** Longest mates: KQK 10, KRK 16, KBNK 33, KQKR 35
   moves; a few spot positions (mate, stalemate, draw by insufficient material after
   a capture).
 - [ ] **Command-line binary** to build and save the tables (one file per endgame,
@@ -81,3 +81,7 @@ See brain.md, "Endgames: learning to mate". Ordered by dependency.
 - [ ] **LoopNet inputs:** `rule50` and a repetition count.
 - [ ] **Later:** pawn endgames (promotion chains), 5 pieces with a true retrograde
   pass (on the VM).
+- [ ] **Later:** compact indexing for identical pieces (KRRvK, KBBvK, KQQvK). Index
+  the pair as an unordered set (64·63/2 = 2016 slots instead of 4096) so each
+  position is stored once. About half of those tables is wasted today; worth doing
+  with 5 pieces or if the saved files get large.
