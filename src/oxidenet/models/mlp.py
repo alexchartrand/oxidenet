@@ -36,8 +36,9 @@ class MLP(nn.Module):
         h = self.trunk(x)
         return self.policy(h), self.value(h), None if self.moves_left is None else self.moves_left(h)
 
-    def getOptimizer(self):
-        return optim.AdamW(self.parameters(), lr=1e-3)
+    def getOptimizer(self, lr: float | None = None) -> optim.Optimizer:
+        """AdamW at peak learning rate `lr` (default 1e-3)."""
+        return optim.AdamW(self.parameters(), lr=1e-3 if lr is None else lr)
 
 
 def moves_left_plies(moves_left: torch.Tensor) -> torch.Tensor:

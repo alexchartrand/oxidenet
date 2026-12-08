@@ -91,6 +91,7 @@ learning rate jumps back up a little.
 | `--max-val-batches N` | `0` | cap on batches per validation (0: the whole validation set) |
 | `--log-every N` | `100` | steps between training-metric logs |
 | `--warmup-steps N` | `500` | linear learning-rate warmup, followed by cosine decay to 0 |
+| `--lr F` | model's (`5e-4` LoopNet, `1e-3` MLP) | peak learning rate, reached at the end of the warmup; lower it when fine-tuning with `--init-from`. Fixed for the life of a run |
 | `--grad-clip F` | `1.0` | max gradient norm (0: off) |
 | `--value-weight F` | `0.5` | weight of the value loss in the total loss |
 | `--num-workers N` | `0` | DataLoader worker processes preparing training batches in the background while the GPU computes (0: in the main process) |

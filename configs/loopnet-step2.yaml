@@ -25,6 +25,7 @@ iterations: 4         # max loop iterations per batch (each batch draws 1..4)
 epochs: 1             # the LR schedule decays to 0 at the end of the last epoch
 batch-size: 512
 warmup-steps: 500
+lr: null              # peak learning rate; null: the model's default (5e-4)
 grad-clip: 1.0
 value-weight: 0.5
 # Moves-left head: predicts the plies to mate per move, so the engine picks the fastest mate

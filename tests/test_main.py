@@ -115,3 +115,29 @@ def test_config_file_options_are_locked_on_resume(ckpt: Path, tmp_path: Path) ->
         parse_args(["--resume", str(ckpt), "--config", str(config)])
     config.write_text("epochs: 20\n")
     assert parse_args(["--resume", str(ckpt), "--config", str(config)]).epochs == 20
+
+
+def test_lr_defaults_to_the_models_and_is_locked_on_resume(tmp_path: Path) -> None:
+    from oxidenet.models import build_model
+
+    args = parse_args([])
+    assert args.lr is None
+    model = build_model(vars(parse_args(["--model", "mlp", "--hidden", "8", "--depth", "1"])))
+    assert model.getOptimizer().param_groups[0]["lr"] == 1e-3
+    assert model.getOptimizer(1e-4).param_groups[0]["lr"] == 1e-4
+    with pytest.raises(SystemExit):
+        parse_args(["--lr", "0"])
+
+    path = tmp_path / "last.pt"
+    torch.save({"args": vars(parse_args(["--lr", "1e-4"]))}, path)
+    assert parse_args(["--resume", str(path)]).lr == 1e-4
+    with pytest.raises(SystemExit):  # the checkpoint's scheduler would ignore it
+        parse_args(["--resume", str(path), "--lr", "5e-5"])
+
+
+def test_runs_from_before_lr_resume_with_the_models_default(tmp_path: Path) -> None:
+    path = tmp_path / "last.pt"
+    saved = vars(parse_args([]))
+    del saved["lr"]
+    torch.save({"args": saved}, path)
+    assert parse_args(["--resume", str(path)]).lr is None

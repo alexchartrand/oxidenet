@@ -54,6 +54,7 @@ RESUME_LOCKED = (
     "batch_size",
     "seed",
     "warmup_steps",
+    "lr",  # the LR schedule is restored from the checkpoint
     "model",
     "hidden",
     "depth",
@@ -107,6 +108,13 @@ def build_parser(*, suppress_defaults: bool = False) -> argparse.ArgumentParser:
     p.add_argument("--max-val-batches", type=int, default=default(0), help="cap on validation batches (0: all)")
     p.add_argument("--log-every", type=int, default=default(100), help="steps between training-metric logs")
     p.add_argument("--warmup-steps", type=int, default=default(500))
+    p.add_argument(
+        "--lr",
+        type=float,
+        default=default(None),
+        help="peak learning rate, reached after --warmup-steps then decayed to 0 "
+        "(default: the model's, 5e-4 for loopnet and 1e-3 for mlp); lower it when fine-tuning with --init-from",
+    )
     p.add_argument("--grad-clip", type=float, default=default(1.0), help="max gradient norm (0: off)")
     p.add_argument(
         "--value-weight",
@@ -186,6 +194,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.moves_left_weight < 0:
         parser.error(f"--moves-left-weight must be >= 0, not {args.moves_left_weight}")
+    if args.lr is not None and args.lr <= 0:
+        parser.error(f"--lr must be > 0, not {args.lr}")
     if args.resume is not None and args.init_from is not None:
         parser.error("--resume and --init-from can't be combined")
     if args.init_from is not None:
@@ -199,6 +209,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     saved.pop("init_from", None)
     saved.setdefault("model", "mlp")  # runs from before --model were MLPs
     saved.setdefault("moves_left_weight", 0.0)  # runs from before the moves-left head have none
+    saved.setdefault("lr", None)  # runs from before --lr used the model's default
     for key in RESUME_LOCKED:
         if key in given and key in saved and given[key] != saved[key]:
             flag = "--" + key.replace("_", "-")
@@ -320,7 +331,7 @@ def run(argv: list[str] | None = None) -> int:
         amp=args.amp,
     )
     trainer = Trainer(
-        model, model.getOptimizer(), train_ds, val_ds, out, device, config, run_args=vars(args)
+        model, model.getOptimizer(args.lr), train_ds, val_ds, out, device, config, run_args=vars(args)
     )
     if args.resume:
         trainer.resume(args.resume)
