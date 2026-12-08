@@ -49,3 +49,35 @@ Python ↔ Rust boundary once per move. Items are ordered by expected payoff.
 - [x] `perft` tests against the standard positions (deep runs:
   `cargo test --release -- --ignored`).
 - [x] `criterion` benchmark for speed tracking: `cd rust && cargo bench` (`benches/movegen.rs`).
+
+## Endgames: learning to mate
+
+See brain.md, "Endgames: learning to mate". Ordered by dependency.
+
+- [ ] **Repetition filter in the UCI** (`src/oxidenet/uci.py`). When the value head
+  says the side to move is winning, skip moves that recreate an earlier position of
+  the game, unless every move does. Test with a KRRK position that cycled.
+- [ ] **DTM tablebase generator** (`rust/src/tablebase.rs`, core crate). Pawnless,
+  up to 4 pieces, index with the stronger king in the a1–d1–d4 triangle, 1 byte per
+  position, forward iteration to a fixpoint with the legal-move generator, smallest
+  endgames first so captures can read the smaller table. Build with `-j 2`.
+- [ ] **Tablebase self-check tests.** Longest mates: KQK 10, KRK 16, KBNK 33, KQKR 35
+  moves; a few spot positions (mate, stalemate, draw by insufficient material after
+  a capture).
+- [ ] **Command-line binary** to build and save the tables (one file per endgame,
+  e.g. `KRRvK.dtm`).
+- [ ] **Python bindings:** `probe_dtm(fen)` and `best_moves(fen)` (`rust/src/python.rs`,
+  `_core.pyi`).
+- [ ] **Endgame game generator → `.oxg`.** Random winning start position (custom
+  FEN), attacker picks at random among the lowest-DTM moves, defender plays the
+  highest-DTM move, ends in mate.
+- [ ] **Mixing endgame games into training** (~5–10% of each batch).
+- [ ] **Moves-left / discounted value target** from `ply_count − ply` in games that
+  end in mate.
+- [ ] **Mate test** (mate rate and excess length vs DTM, perfect defender) as an
+  evaluation script, run on every checkpoint.
+- [ ] **Opt-in tablebase lookup in the UCI** (off by default).
+- [ ] **Stage A:** check whether ChessBench keeps "mate in N"; mate-aware Q targets.
+- [ ] **LoopNet inputs:** `rule50` and a repetition count.
+- [ ] **Later:** pawn endgames (promotion chains), 5 pieces with a true retrograde
+  pass (on the VM).

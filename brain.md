@@ -292,6 +292,74 @@ thousands of TPUs. Start self-play from a network that is already strong.
   - Mask the loss to moves that have a target. Check that it helps with an ablation
     (puzzle accuracy vs T, with and without the head).
 
+### Endgames: learning to mate
+
+**Problem (2026-12-08).** The step 1 LoopNet checkpoint (human DB) won easily
+against a human but could not mate with two rooks against a bare king: it shuffled
+the rooks until a threefold repetition. Three causes, none of them "can't see ahead":
+
+- **No mating technique in the data.** Over-the-board games end by resignation long
+  before KRRK reaches mate, so the network has seen many "two rooks up" positions and
+  almost no mating sequences.
+- **Flat value.** The WDL target is "win" for almost every move in a won endgame, so
+  nothing rewards getting closer to mate. DeepMind's searchless model had the same
+  problem with Stockfish win-percentage targets ("indecisiveness" in won positions)
+  and fell back to Stockfish there. **Stage A alone won't fix it.**
+- **Deterministic argmax cycles.** If A→B→A looks equally good each time, it
+  repeats. The repetition plane only says "seen before", and LoopNet doesn't use
+  `rule50` yet.
+
+**Rules for this.** At play time, exact checks are fine (mate in one, no stalemate,
+no repetition, even a tablebase lookup); what's ruled out is search that can miss
+moves (MCTS and the like). A tablebase lookup stays opt-in and off by default, so
+matches measure the network on its own. In won endgames the goal is the **shortest
+mate** (DTM), not just any win (DTZ).
+
+#### Fixes
+
+1. **Repetition filter in the UCI (now).** When the value head says the side to
+   move is winning, skip moves that recreate a position already seen in the game,
+   unless every move does. An exact 1-ply check like the existing mate-in-one and
+   stalemate rules. Breaks the cycle; doesn't by itself make progress.
+2. **DTM tablebases, our own, in Rust** (`rust/src/tablebase.rs` in the core crate,
+   with a small command-line binary on top).
+   - **Scope v1:** pawnless endgames up to 4 pieces: KQK, KRK, KBBK, KBNK, KRRK,
+     KQQK, KQKR, KRKB, KRKN, KQKB, KQKN. Pawns (promotion chains) and 5 pieces later.
+   - **Index:** stronger side's king folded into the a1–d1–d4 triangle (10 squares,
+     8-fold symmetry) × 64 per other piece: 10 × 64³ ≈ 2.6M slots per side to move
+     for 4 pieces. Invalid placements are marked. Identical pieces (KRR) waste half
+     the slots; compact indexing later if needed.
+   - **Values:** 1 byte per position: invalid, draw, or win/loss in n plies.
+     The 50-move rule is ignored (like Gaviota).
+   - **Algorithm:** forward iteration to a fixpoint, reusing the tested legal-move
+     generator instead of writing an un-move generator. Pass 0 labels mates and
+     stalemates; captures into a smaller endgame read that endgame's table (build
+     smallest first). Each pass: win in n+1 if some move reaches a loss in n; loss in
+     n+1 if every move reaches a win in ≤ n. Stop when a pass changes nothing; what's
+     left is a draw. Seconds to minutes with rayon, tens of MB for 4 pieces. A true
+     retrograde pass (un-move generation) only pays off for 5 pieces.
+   - **Self-check:** longest mates must match the known values: KQK 10 moves,
+     KRK 16, KBNK 33, KQKR 35.
+   - **Python API:** `probe_dtm(fen)` and `best_moves(fen)`, for training labels, the
+     mate test and the opt-in engine lookup.
+3. **Endgame training games.** `.oxg` already supports a custom start FEN, so no
+   format or loader change: pick a random winning position, play it out with the
+   attacker choosing at random among the lowest-DTM moves and the defender playing
+   the highest-DTM move, and write it as a game that ends in mate. Mix a small share
+   (~5–10%) into every batch so the rest of the play doesn't regress. Across many
+   games the random choice among equally fast mates becomes a soft target.
+4. **Shortest-mate signal.** In a game that ends in mate, the plies left are
+   `ply_count − ply`, so the loader can derive a moves-left target (Leela's MLH) or a
+   discounted value `γ^plies_left` with no format change, for these games and for
+   human games that end in mate.
+5. **Mate-aware Q targets in stage A.** Non-mate move: win% from centipawns, as now.
+   Mate in n: above every non-mate score and slightly lower as n grows (`1 − ε·n`,
+   or its own class). Check first whether ChessBench keeps Stockfish's "mate in N";
+   if it collapses mates to 100%, label a subset ourselves with Stockfish.
+6. **Inputs.** `rule50` and a repetition count (not just "seen before") as LoopNet
+   inputs. Only useful once some training signal penalizes cycling (fixes 3–5 or
+   stage C, where repetitions and 50-move draws in won positions count as failures).
+
 ### Model size and GPU (GCP)
 
 | Step | Model | Purpose | GPU |
@@ -311,13 +379,20 @@ VM enough CPU and RAM. Each extra loop iteration costs inference time.
 - **Matches against Elo-limited Stockfish** (`scripts/elo_match.sh`).
 - **Ablations at equal parameter count and compute:** looped vs non-looped, so a
   gain isn't just a bigger network.
+- **Mate test.** Random KQK, KRK, KRRK and KBNK starting positions against a
+  tablebase-perfect defender (highest-DTM move), network without the lookup. Track
+  the mate rate (mate before the 50-move rule) and the excess length (moves to mate
+  minus the DTM optimum). Run it on every new checkpoint so later stages don't
+  regress.
 
 ### Plan
 
 1. The model in PyTorch (`oxidenet.models.loopnet`), trained on the existing human
    data only to check the pipeline and compare with the MLP's top-1.
 2. Stockfish action values (stage A, ChessBench) and/or the Leela data converter in
-   Rust (stage B); first real run on an L4.
+   Rust (stage B); first real run on an L4. Alongside it: the repetition filter, the
+   Rust DTM tablebases, endgame training games and mate-aware targets (see
+   "Endgames: learning to mate").
 3. Puzzle evaluation and the T ablation.
 4. Expert iteration (stage C) with Gumbel search, starting from the step 2 network.
 
