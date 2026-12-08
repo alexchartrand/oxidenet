@@ -156,7 +156,7 @@ time; search and engines are allowed only to make training targets.
 **Rule:** at play time the engine is one network evaluation per move (or a few
 looped iterations of it). No search tree, no hand-written evaluation. Search,
 Stockfish and Leela's self-play data are allowed at training time to produce
-better targets. Training runs on a GCP GPU VM sized to the model.
+better targets. Training runs on a GPU.ai instance sized to the model.
 
 ### Architecture: square transformer + looped move refinement
 
@@ -360,7 +360,7 @@ mate** (DTM), not just any win (DTZ).
    inputs. Only useful once some training signal penalizes cycling (fixes 3–5 or
    stage C, where repetitions and 50-move draws in won positions count as failures).
 
-### Model size and GPU (GCP)
+### Model size and GPU (GPU.ai)
 
 | Step | Model | Purpose | GPU |
 |---|---|---|---|
@@ -368,7 +368,8 @@ mate** (DTM), not just any win (DTZ).
 | 2 | ~25–50M (d=512, 12 layers) | first serious run on stage A/B data | L4 or A100 40GB |
 | 3 | 100M+ | only if step 2 still improves with more data | A100 80GB / H100 |
 
-Use spot VMs (checkpoints are saved mid-epoch). With 64-token transformers the data
+Use on-demand instances: GPU.ai has no spot capacity for now. Checkpoints are saved
+mid-epoch, so an interrupted run resumes with `--resume`. With 64-token transformers the data
 loader can become the bottleneck: decode in Rust with several workers and give the
 VM enough CPU and RAM. Each extra loop iteration costs inference time.
 

@@ -1,0 +1,44 @@
+# LoopNet on the OTB database: the same settings as runs/loopnet/20261207-201934 (see its cmd.txt).
+# d=512, 12 square layers + 2 looped layers. For the GPU VM, not for this machine:
+#   uv run python -m oxidenet.main --config configs/loopnet-step2.yaml
+# Keys are the command-line flags without the dashes; flags given on the command line win.
+
+# --- Data ---
+data: output/otb.oxg
+# Tablebase-perfect mating games (endgame-gen), not in the 2026-12-07 run; null removes them.
+# They also give the moves-left head its mate examples (OTB games rarely end in mate).
+endgames: output/endgames.oxg
+endgame-fraction: 0.07          # share of every training batch taken from `endgames`
+min-elo: 2100
+val-fraction: 0.02
+seed: 0
+
+# --- Model ---
+model: loopnet
+dim: 512
+heads: 8              # 64 per head
+enc-layers: 12        # square transformer layers
+loop-layers: 2        # layers in the looped block
+iterations: 4         # max loop iterations per batch (each batch draws 1..4)
+
+# --- Training ---
+epochs: 1             # the LR schedule decays to 0 at the end of the last epoch
+batch-size: 512
+warmup-steps: 500
+grad-clip: 1.0
+value-weight: 0.5
+# Moves-left head: predicts the plies to mate per move, so the engine picks the fastest mate
+# (not in the 2026-12-07 run; 0 removes it).
+moves-left-weight: 0.1
+amp: true
+compile: true
+
+# --- Data loading ---
+num-workers: 4        # VM only; each worker is a separate process. Keep 0 on the WSL machine.
+
+# --- Logging and checkpoints ---
+out: null             # null: runs/<timestamp>
+log-every: 100
+val-every: 40000      # also validate mid-epoch (0: only at epoch end)
+max-val-batches: 200  # cap on validation batches (0: whole validation set)
+save-every: 5000      # mid-epoch last.pt, for spot VM preemptions

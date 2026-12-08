@@ -17,6 +17,11 @@ Mix endgame games (rust/tools/endgame-gen) into training with --endgames output/
 --moves-left-weight (default 0.1, 0 for none) trains a per-move head predicting the plies to mate,
 which the engine (oxidenet-uci) uses to pick the fastest mate among its top moves when winning.
 
+Options can also come from a YAML file with --config: one `option: value` per line, named like the
+flags without the leading dashes (`batch-size: 256` or `batch_size: 256`), `amp: false` for --no-amp,
+`null` to keep the default. Options given on the command line override the file:
+    uv run python -m oxidenet.main --config configs/sample.yaml --epochs 2
+
 Fine-tune a trained network in a new run with --init-from runs/<timestamp>/best.pt: only its weights
 are loaded (fresh optimizer, LR schedule and progress), its layer sizes are reused, and --data and the
 other options can change. New layers keep their own initialization; a tensor that grew along one
@@ -31,6 +36,7 @@ from datetime import datetime
 from pathlib import Path
 
 import torch
+import yaml
 
 from oxidenet.data import OxgDataset
 from oxidenet.models import build_model
@@ -69,6 +75,12 @@ def build_parser(*, suppress_defaults: bool = False) -> argparse.ArgumentParser:
     def default(value: object) -> object:
         return argparse.SUPPRESS if suppress_defaults else value
 
+    p.add_argument(
+        "--config",
+        type=Path,
+        default=default(None),
+        help="YAML file of options (`batch-size: 256`); options given on the command line override it",
+    )
     p.add_argument("--data", type=Path, default=default(Path("output/otb.oxg")))
     p.add_argument(
         "--endgames",
@@ -170,6 +182,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     the checkpoint's run, then the options given on the command line. With --init-from, only the layer
     sizes come from the checkpoint."""
     parser = build_parser()
+    argv = _with_config(parser, sys.argv[1:] if argv is None else list(argv))
     args = parser.parse_args(argv)
     if args.moves_left_weight < 0:
         parser.error(f"--moves-left-weight must be >= 0, not {args.moves_left_weight}")
@@ -194,6 +207,42 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     # The run directory is where the checkpoint is now, unless redirected.
     merged["out"] = given.get("out")
     return argparse.Namespace(**merged)
+
+
+def _with_config(parser: argparse.ArgumentParser, argv: list[str]) -> list[str]:
+    """`argv` with the options of its --config file inserted before it, so options given on the
+    command line win and go through the same type checks (and resume locks) as typed ones."""
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--config", type=Path)
+    path = pre.parse_known_args(argv)[0].config
+    if path is None:
+        return argv
+    try:
+        config = yaml.safe_load(path.read_text()) or {}
+    except (OSError, yaml.YAMLError) as e:
+        parser.error(f"can't read --config {path}: {e}")
+    if not isinstance(config, dict):
+        parser.error(f"--config {path} must be a mapping of option: value")
+
+    actions = {a.dest: a for a in parser._actions if a.option_strings}
+    tokens: list[str] = []
+    for key, value in config.items():
+        dest = str(key).removeprefix("--").replace("-", "_")
+        action = actions.get(dest)
+        if action is None or dest in ("config", "help"):
+            parser.error(f"--config {path}: unknown option {key!r}")
+        if value is None:
+            continue
+        flag = "--" + dest.replace("_", "-")
+        if isinstance(action, argparse.BooleanOptionalAction):
+            if not isinstance(value, bool):
+                parser.error(f"--config {path}: {key} must be true or false, not {value!r}")
+            tokens.append(flag if value else "--no-" + flag[2:])
+        elif isinstance(value, (dict, list)):
+            parser.error(f"--config {path}: {key} must be a single value, not {value!r}")
+        else:
+            tokens += [flag, str(value)]
+    return tokens + argv
 
 
 def _with_init_architecture(

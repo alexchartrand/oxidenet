@@ -5,7 +5,7 @@
 - For any local test, training run, benchmark or experiment, use `output/sample.oxg`.
   It holds about 200k games (~37 MB).
 - `output/otb.oxg` is the full database (~2.3 GB). Don't open, read, `cat`, memory-map
-  or train on it on this machine. It's meant for the GPU VM only.
+  or train on it on this machine. It's meant for the GPU.ai training instance only.
 - `oxidenet.main` defaults to `--data output/otb.oxg`, so always pass
   `--data output/sample.oxg` explicitly.
 - To rebuild the sample:
@@ -36,4 +36,17 @@ command small:
   `systemd-run` there.
 - **Large outputs**: don't print huge tensors or files; use `head`, `tail`, or sampling.
 - If a task really needs more memory (full dataset, big model), stop and ask. It can
-  run on the GCP GPU VM instead.
+  run on the GPU.ai instance instead.
+
+## Training machine: GPU.ai, not GCP
+
+Real training runs on a rented GPU.ai instance, managed with the `gpu` CLI (see the gpu-ai
+skill). It is not on GCP: don't use `gcloud`.
+
+- Configs for full runs are in `configs/*.yaml`, e.g.
+  `uv run python -m oxidenet.main --config configs/loopnet-step2.yaml`.
+- Copy data files to the instance with scp/rsync, taking the host and port from
+  `gpu instances ssh <id> --print`, e.g. `scp -P <port> output/endgames.oxg <user>@<host>:~/oxidenet/output/`.
+- Run remote commands with `gpu instances ssh <id> -- '<cmd>'`.
+- Creating instances, deploys and jobs costs money: never run one without the user's explicit OK
+  after they've seen the hourly price. Never delete an instance the user didn't ask to touch.

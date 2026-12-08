@@ -1,0 +1,14 @@
+# Small local run on the sample database (see CLAUDE.md: WSL has ~10 GB of RAM).
+#   uv run python -m oxidenet.main --config configs/sample.yaml
+# Keys are the command-line flags without the dashes; flags given on the command line win.
+data: output/sample.oxg
+epochs: 1
+batch-size: 256
+max-val-batches: 10
+num-workers: 0
+
+model: loopnet
+dim: 128
+heads: 4
+enc-layers: 2
+loop-layers: 1

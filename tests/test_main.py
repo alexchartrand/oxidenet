@@ -83,3 +83,35 @@ def test_runs_from_before_the_moves_left_head_resume_without_it(tmp_path: Path) 
     with pytest.raises(SystemExit):  # adding the head would change the network mid-run
         parse_args(["--resume", str(path), "--moves-left-weight", "0.1"])
     assert parse_args([]).moves_left_weight > 0  # new runs have the head
+
+
+def test_config_file_sets_options(tmp_path: Path) -> None:
+    config = tmp_path / "run.yaml"
+    config.write_text("data: games.oxg\nbatch-size: 256\nmin_elo: 2000\namp: false\nendgames: null\n")
+    args = parse_args(["--config", str(config)])
+    assert (args.data, args.batch_size, args.min_elo, args.amp) == (Path("games.oxg"), 256, 2000, False)
+    assert args.endgames is None and args.epochs == 10 and args.config == config
+
+
+def test_command_line_overrides_config_file(tmp_path: Path) -> None:
+    config = tmp_path / "run.yaml"
+    config.write_text("epochs: 3\nbatch-size: 256\n")
+    args = parse_args(["--epochs", "7", "--config", str(config)])
+    assert (args.epochs, args.batch_size) == (7, 256)
+
+
+@pytest.mark.parametrize("text", ["epoch: 3\n", "epochs: three\n", "amp: 1\n", "- epochs\n", "epochs: [1, 2]\n"])
+def test_config_file_rejects_bad_options(tmp_path: Path, text: str) -> None:
+    config = tmp_path / "run.yaml"
+    config.write_text(text)
+    with pytest.raises(SystemExit):
+        parse_args(["--config", str(config)])
+
+
+def test_config_file_options_are_locked_on_resume(ckpt: Path, tmp_path: Path) -> None:
+    config = tmp_path / "run.yaml"
+    config.write_text("min-elo: 1500\n")
+    with pytest.raises(SystemExit):
+        parse_args(["--resume", str(ckpt), "--config", str(config)])
+    config.write_text("epochs: 20\n")
+    assert parse_args(["--resume", str(ckpt), "--config", str(config)]).epochs == 20
