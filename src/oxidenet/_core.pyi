@@ -116,3 +116,23 @@ class PositionSet:
     ]:
         """(planes (N,NUM_PLANES,8,8) uint8, legal (N,POLICY_SIZE) bool mask, turn (N,) uint8 1=white, policy (N,) int64, value (N,) int8
         for side to move, mover_elo (N,) uint16, opponent_elo (N,) uint16 (0 = unrated), rule50 (N,) uint8)."""
+
+class Tablebase:
+    """Depth-to-mate tablebases for pawnless endgames up to 4 pieces (50-move rule ignored).
+    Build the files with `dtm-build <dir>` (rust/tools/dtm-build)."""
+
+    def __init__(self, path: str | os.PathLike[str] | None = None) -> None:
+        """Loads every *.dtm file in the directory path (none if None). Raises OSError if unreadable."""
+    def build(self, endgame: str) -> None:
+        """Builds the table for an endgame such as "KQvKR" (either orientation), and the smaller ones
+        it reaches by captures, if not loaded yet. Raises ValueError for pawns or more than 4 pieces."""
+    @property
+    def endgames(self) -> list[str]:
+        """Endgames with a table, smallest first, e.g. ["KQvK", "KQvKR"]."""
+    def probe_dtm(self, fen: str) -> int | None:
+        """Plies to mate for the side to move: positive (odd) if it mates, zero or negative (even) if it
+        is mated (0 = checkmated now), None for a draw. Raises ValueError if the position has pawns,
+        more than 4 pieces, no loaded table, or is illegal."""
+    def best_moves(self, fen: str) -> list[str]:
+        """Legal moves (UCI) that keep the best result: the fastest mates, the slowest losses, or the
+        drawing moves. Empty if there is no legal move. Raises ValueError like probe_dtm."""

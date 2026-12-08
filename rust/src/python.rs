@@ -8,6 +8,7 @@ use pyo3::prelude::*;
 use crate::dataset::{Filter, Labels, POLICY_SIZE, PositionSet, Split, legal_mask_into, policy_index};
 use crate::encode::{ENCODED_LEN, NUM_PLANES, encode, encode_into};
 use crate::gamefile::GameFile;
+use crate::tablebase::{Dtm, MAX_PIECES, Material, Tablebase};
 use crate::game::{Game, STARTING_FEN};
 use crate::types::{Color, Piece, Square};
 
@@ -306,9 +307,81 @@ impl PyPositionSet {
     }
 }
 
+/// DTM tablebases for pawnless endgames up to 4 pieces.
+#[pyclass(name = "Tablebase", module = "oxidenet._core")]
+pub struct PyTablebase {
+    inner: Tablebase,
+}
+
+fn game_from_fen(fen: &str) -> PyResult<Game> {
+    Game::from_fen(fen).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+fn probe_err(fen: &str, e: crate::tablebase::ProbeError) -> PyErr {
+    PyValueError::new_err(format!("{fen}: {e}"))
+}
+
+#[pymethods]
+impl PyTablebase {
+    #[new]
+    #[pyo3(signature = (path = None))]
+    fn new(py: Python<'_>, path: Option<std::path::PathBuf>) -> PyResult<Self> {
+        let inner = match path {
+            Some(path) => py
+                .detach(|| Tablebase::load_dir(&path))
+                .map_err(|e| PyIOError::new_err(format!("{}: {e}", path.display())))?,
+            None => Tablebase::new(),
+        };
+        Ok(Self { inner })
+    }
+
+    /// Builds the table for an endgame such as "KQvKR" (either orientation),
+    /// and the smaller ones it reaches by captures, if not loaded yet.
+    fn build(&mut self, py: Python<'_>, endgame: &str) -> PyResult<()> {
+        let m = Material::parse(endgame)
+            .ok_or_else(|| PyValueError::new_err(format!("not a pawnless endgame like KQvKR: {endgame:?}")))?;
+        if m.piece_count() > MAX_PIECES {
+            return Err(PyValueError::new_err(format!("{endgame}: more than {MAX_PIECES} pieces")));
+        }
+        let inner = &mut self.inner;
+        py.detach(|| inner.build(m));
+        Ok(())
+    }
+
+    /// Endgames with a table, smallest first.
+    #[getter]
+    fn endgames(&self) -> Vec<String> {
+        self.inner.materials().iter().map(ToString::to_string).collect()
+    }
+
+    /// Plies to mate for the side to move: positive (odd) if it mates, zero or
+    /// negative (even) if it is mated, None for a draw.
+    fn probe_dtm(&self, fen: &str) -> PyResult<Option<i32>> {
+        let game = game_from_fen(fen)?;
+        Ok(match self.inner.try_probe_game(&game).map_err(|e| probe_err(fen, e))? {
+            Dtm::Win(p) => Some(i32::from(p)),
+            Dtm::Loss(p) => Some(-i32::from(p)),
+            Dtm::Draw => None,
+        })
+    }
+
+    /// Legal moves (UCI) that keep the best result: the fastest mates, the
+    /// slowest losses, or the drawing moves. Empty if there is no legal move.
+    fn best_moves(&self, fen: &str) -> PyResult<Vec<String>> {
+        let game = game_from_fen(fen)?;
+        let moves = self.inner.try_best_moves(&game).map_err(|e| probe_err(fen, e))?;
+        Ok(moves.iter().map(ToString::to_string).collect())
+    }
+
+    fn __repr__(&self) -> String {
+        format!("Tablebase({})", self.endgames().join(", "))
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGame>()?;
     m.add_class::<PyPositionSet>()?;
+    m.add_class::<PyTablebase>()?;
     m.add_function(wrap_pyfunction!(encode_batch, m)?)?;
     m.add("POLICY_SIZE", POLICY_SIZE)?;
     m.add("NUM_PLANES", NUM_PLANES)?;

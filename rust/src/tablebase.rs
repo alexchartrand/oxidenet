@@ -38,6 +38,9 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::path::Path;
 
 use rayon::prelude::*;
 
@@ -212,6 +215,30 @@ impl Material {
     pub fn is_insufficient(&self) -> bool {
         let [w, b] = self.counts;
         w[0] + w[1] + b[0] + b[1] == 0 && w[2] + w[3] + b[2] + b[3] <= 1
+    }
+
+    /// Every endgame with a table, up to `max_pieces` pieces (kings
+    /// included): canonical orientation, sufficient material, smallest first.
+    pub fn all(max_pieces: usize) -> Vec<Self> {
+        fn extend(m: Material, from: usize, left: usize, out: &mut Vec<Material>) {
+            if left == 0 {
+                let m = m.canonical();
+                if !m.is_insufficient() && !out.contains(&m) {
+                    out.push(m);
+                }
+                return;
+            }
+            for slot in from..8 {
+                let mut next = m;
+                next.counts[slot / 4][slot % 4] += 1;
+                extend(next, slot, left - 1, out);
+            }
+        }
+        let mut out = Vec::new();
+        for extra in 1..=max_pieces.min(MAX_PIECES).saturating_sub(2) {
+            extend(Material { counts: [[0; 4]; 2] }, 0, extra, &mut out);
+        }
+        out
     }
 
     /// Endgames reachable by one capture, in canonical orientation, without
@@ -431,7 +458,98 @@ impl Table {
     fn max_dtm(&self) -> u8 {
         self.values.iter().flatten().filter(|&&v| v != INVALID && v != DRAW).max().map_or(0, |v| v - 1)
     }
+
+    /// File name the table is saved under, e.g. `KQvKR.dtm`.
+    pub fn file_name(&self) -> String {
+        format!("{}.{FILE_EXTENSION}", self.material)
+    }
+
+    /// Writes the table (see [`FILE_MAGIC`] for the format).
+    pub fn write_to(&self, mut w: impl Write) -> io::Result<()> {
+        let mut name = [0u8; NAME_LEN];
+        let s = self.material.to_string();
+        name[..s.len()].copy_from_slice(s.as_bytes());
+        w.write_all(FILE_MAGIC)?;
+        w.write_all(&name)?;
+        for v in &self.values {
+            w.write_all(v)?;
+        }
+        w.flush()
+    }
+
+    /// Reads a table written by [`Table::write_to`].
+    pub fn read_from(mut r: impl Read) -> io::Result<Self> {
+        let bad = |msg: String| io::Error::new(io::ErrorKind::InvalidData, msg);
+        let mut magic = [0u8; 8];
+        r.read_exact(&mut magic)?;
+        if &magic != FILE_MAGIC {
+            return Err(bad("not a DTM table (bad magic)".into()));
+        }
+        let mut name = [0u8; NAME_LEN];
+        r.read_exact(&mut name)?;
+        let name = std::str::from_utf8(&name).map_err(|_| bad("bad endgame name".into()))?.trim_end_matches('\0');
+        let material = Material::parse(name).ok_or_else(|| bad(format!("bad endgame name {name:?}")))?;
+        if material != material.canonical() || material.is_insufficient() || material.piece_count() > MAX_PIECES {
+            return Err(bad(format!("unsupported endgame {name:?}")));
+        }
+        let size = material.table_size();
+        let mut values = [vec![0u8; size], vec![0u8; size]];
+        for v in &mut values {
+            r.read_exact(v)?;
+        }
+        if r.read(&mut [0u8; 1])? != 0 {
+            return Err(bad(format!("{name}: trailing data")));
+        }
+        Ok(Table { material, values })
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        // Write to a temporary file first so an interrupted run leaves no
+        // truncated table behind.
+        let tmp = path.with_extension("tmp");
+        self.write_to(BufWriter::new(File::create(&tmp)?))?;
+        fs::rename(&tmp, path)
+    }
+
+    pub fn load(path: &Path) -> io::Result<Self> {
+        Self::read_from(BufReader::new(File::open(path)?))
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))
+    }
 }
+
+/// Extension of saved tables.
+pub const FILE_EXTENSION: &str = "dtm";
+
+/// A saved table is this 8-byte magic (format version in the last byte),
+/// the endgame name in canonical orientation padded with zeros to
+/// [`NAME_LEN`] bytes, then the white-to-move bytes and the black-to-move
+/// bytes (`10 · 64^(n-1)` each).
+pub const FILE_MAGIC: &[u8; 8] = b"OXDTM\0\0\x01";
+const NAME_LEN: usize = 16;
+
+/// Why a position can't be probed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProbeError {
+    Pawns,
+    TooManyPieces,
+    /// The endgame's table isn't built or loaded.
+    Missing(Material),
+    /// The side not to move is in check.
+    Illegal,
+}
+
+impl fmt::Display for ProbeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ProbeError::Pawns => write!(f, "positions with pawns are not covered"),
+            ProbeError::TooManyPieces => write!(f, "more than {MAX_PIECES} pieces"),
+            ProbeError::Missing(m) => write!(f, "no {m} table loaded"),
+            ProbeError::Illegal => write!(f, "illegal position: the side not to move is in check"),
+        }
+    }
+}
+
+impl std::error::Error for ProbeError {}
 
 /// A set of DTM tables, built on demand.
 #[derive(Default)]
@@ -467,33 +585,77 @@ impl Tablebase {
         self.tables.get(&material.canonical())
     }
 
+    /// Endgames with a table, smallest first.
+    pub fn materials(&self) -> Vec<Material> {
+        let mut out: Vec<Material> = self.tables.keys().copied().collect();
+        out.sort_by_key(|m| (m.piece_count(), m.to_string()));
+        out
+    }
+
+    /// Adds a loaded table, replacing any table for the same endgame.
+    pub fn insert(&mut self, table: Table) {
+        self.tables.insert(table.material, table);
+    }
+
+    /// Loads every `*.dtm` file in `dir`.
+    pub fn load_dir(dir: &Path) -> io::Result<Self> {
+        let mut tb = Self::new();
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == FILE_EXTENSION) {
+                tb.insert(Table::load(&path)?);
+            }
+        }
+        Ok(tb)
+    }
+
     /// DTM of the position, or `None` if it has pawns, too many pieces, its
     /// table isn't built, or it is illegal (side not to move in check).
     pub fn probe(&self, board: &Board, stm: Color) -> Option<Dtm> {
-        let material = Material::from_board(board)?;
+        self.try_probe(board, stm).ok()
+    }
+
+    /// Like [`Tablebase::probe`], with the reason when it fails.
+    pub fn try_probe(&self, board: &Board, stm: Color) -> Result<Dtm, ProbeError> {
+        let material = Material::from_board(board).ok_or(ProbeError::Pawns)?;
         if material.is_insufficient() {
-            return Some(Dtm::Draw);
+            return Ok(Dtm::Draw);
         }
-        let (ps, n) = pieces_of(board)?;
+        if material.piece_count() > MAX_PIECES {
+            return Err(ProbeError::TooManyPieces);
+        }
+        let (ps, n) = pieces_of(board).ok_or(ProbeError::TooManyPieces)?;
         let loc = locate(&ps[..n], stm);
-        Dtm::from_byte(self.byte(loc)?)
+        let byte = self.byte(loc).ok_or(ProbeError::Missing(loc.material))?;
+        Dtm::from_byte(byte).ok_or(ProbeError::Illegal)
     }
 
     pub fn probe_game(&self, game: &Game) -> Option<Dtm> {
         self.probe(game.board(), game.side_to_move())
     }
 
+    pub fn try_probe_game(&self, game: &Game) -> Result<Dtm, ProbeError> {
+        self.try_probe(game.board(), game.side_to_move())
+    }
+
     /// The legal moves that keep the best result: among wins the fastest
     /// mates, among losses the slowest, otherwise the drawing moves. Empty if
     /// the position can't be probed or has no legal move.
     pub fn best_moves(&self, game: &Game) -> Vec<Move> {
+        self.try_best_moves(game).unwrap_or_default()
+    }
+
+    /// Like [`Tablebase::best_moves`], with the reason when the position
+    /// (or one of its children) can't be probed.
+    pub fn try_best_moves(&self, game: &Game) -> Result<Vec<Move>, ProbeError> {
+        self.try_probe_game(game)?;
         let mut scored = Vec::new();
         let mut g = game.clone();
         for mv in game.legal_moves().iter().copied() {
             g.make_move(mv);
-            let child = self.probe_game(&g);
+            let child = self.try_probe_game(&g);
             g.unmake_move();
-            let Some(child) = child else { return Vec::new() };
+            let child = child?;
             // Higher is better for the mover: win fast > draw > lose slowly.
             let score: i32 = match child {
                 Dtm::Loss(p) => 1000 - p as i32,
@@ -503,7 +665,7 @@ impl Tablebase {
             scored.push((mv, score));
         }
         let best = scored.iter().map(|&(_, s)| s).max();
-        scored.into_iter().filter(|&(_, s)| Some(s) == best).map(|(mv, _)| mv).collect()
+        Ok(scored.into_iter().filter(|&(_, s)| Some(s) == best).map(|(mv, _)| mv).collect())
     }
 
     fn byte(&self, loc: Location) -> Option<u8> {
@@ -857,6 +1019,63 @@ mod tests {
         let game = Game::from_fen("k7/8/1K6/8/8/8/7Q/8 w - - 0 1").unwrap();
         let best: Vec<String> = tb.best_moves(&game).iter().map(|m| m.to_string()).collect();
         assert_eq!(best, ["h2h8"]);
+    }
+
+    #[test]
+    fn all_endgames() {
+        let three: Vec<String> = Material::all(3).iter().map(|m| m.to_string()).collect();
+        assert_eq!(three, ["KQvK", "KRvK"]);
+        let four = Material::all(4);
+        // 2 three-piece, then 10 pairs on one side and 10 split between the
+        // sides (two minors aren't "insufficient": helpmates exist).
+        assert_eq!(four.len(), 2 + 10 + 10);
+        assert!(four.iter().all(|m| m.is_canonical() && !m.is_insufficient()));
+        assert!(four.windows(2).all(|w| w[0].piece_count() <= w[1].piece_count()));
+        for name in ["KQvKR", "KRRvK", "KBNvK", "KNNvK", "KBvKN"] {
+            assert!(four.contains(&mat(name).canonical()), "{name}");
+        }
+    }
+
+    #[test]
+    fn save_and_load() {
+        let tb = built(&["KRvK"]);
+        let table = tb.table(mat("KRvK")).unwrap();
+        assert_eq!(table.file_name(), "KRvK.dtm");
+        let mut bytes = Vec::new();
+        table.write_to(&mut bytes).unwrap();
+        assert_eq!(bytes.len(), 8 + NAME_LEN + 2 * mat("KRvK").table_size());
+        let loaded = Table::read_from(&bytes[..]).unwrap();
+        assert_eq!(loaded.material(), table.material());
+        assert_eq!(loaded.values, table.values);
+
+        assert!(Table::read_from(&bytes[..bytes.len() - 1]).is_err(), "truncated");
+        let mut extra = bytes.clone();
+        extra.push(0);
+        assert!(Table::read_from(&extra[..]).is_err(), "trailing data");
+        let mut magic = bytes.clone();
+        magic[0] = b'X';
+        assert!(Table::read_from(&magic[..]).is_err(), "bad magic");
+
+        let dir = std::env::temp_dir().join(format!("oxidenet-dtm-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        table.save(&dir.join(table.file_name())).unwrap();
+        let tb2 = Tablebase::load_dir(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(tb2.materials(), [mat("KRvK")]);
+        let fen = "8/8/8/3k4/8/8/1R6/6K1 w - - 0 1";
+        assert_eq!(probe(&tb2, fen), probe(&tb, fen));
+    }
+
+    #[test]
+    fn probe_errors() {
+        let tb = built(&["KQvK"]);
+        let err = |fen: &str| tb.try_probe_game(&Game::from_fen(fen).unwrap()).unwrap_err();
+        assert_eq!(err("8/8/8/4k3/8/8/2P5/4K3 w - - 0 1"), ProbeError::Pawns);
+        assert_eq!(err("8/8/8/4k3/8/8/2R5/4K3 w - - 0 1"), ProbeError::Missing(mat("KRvK")));
+        assert_eq!(err("k7/8/1K6/8/8/8/8/Q7 w - - 0 1"), ProbeError::Illegal);
+        assert_eq!(err("8/8/8/4k3/8/8/1QRB4/4K3 w - - 0 1"), ProbeError::TooManyPieces);
+        let game = Game::from_fen("8/8/8/8/8/2k5/1Q6/r6K w - - 0 1").unwrap();
+        assert_eq!(tb.try_best_moves(&game).unwrap_err(), ProbeError::Missing(mat("KQvKR")));
     }
 
     // Four-piece tables take a while; run with

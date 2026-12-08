@@ -64,10 +64,11 @@ See brain.md, "Endgames: learning to mate". Ordered by dependency.
 - [x] **Tablebase self-check tests.** Longest mates: KQK 10, KRK 16, KBNK 33, KQKR 35
   moves; a few spot positions (mate, stalemate, draw by insufficient material after
   a capture).
-- [ ] **Command-line binary** to build and save the tables (one file per endgame,
-  e.g. `KRRvK.dtm`).
-- [ ] **Python bindings:** `probe_dtm(fen)` and `best_moves(fen)` (`rust/src/python.rs`,
-  `_core.pyi`).
+- [x] **Command-line binary** to build and save the tables (one file per endgame,
+  e.g. `KRRvK.dtm`): `rust/tools/dtm-build`, e.g. `cargo run --release -j 2 -p dtm-build
+  --manifest-path rust/Cargo.toml -- output/tablebases` (all 22 tables, ~1.5 min, 101 MB).
+- [x] **Python bindings:** `Tablebase(path).probe_dtm(fen)` and `.best_moves(fen)`
+  (`rust/src/python.rs`, `_core.pyi`).
 - [ ] **Endgame game generator → `.oxg`.** Random winning start position (custom
   FEN), attacker picks at random among the lowest-DTM moves, defender plays the
   highest-DTM move, ends in mate.

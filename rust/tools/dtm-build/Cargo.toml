@@ -1,0 +1,9 @@
+[package]
+name = "dtm-build"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Builds OxideNET DTM tablebases and saves one file per endgame"
+
+[dependencies]
+oxidenet = { package = "oxidenet-core", path = "../.." }
