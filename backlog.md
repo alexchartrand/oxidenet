@@ -69,10 +69,19 @@ See brain.md, "Endgames: learning to mate". Ordered by dependency.
   --manifest-path rust/Cargo.toml -- output/tablebases` (all 22 tables, ~1.5 min, 101 MB).
 - [x] **Python bindings:** `Tablebase(path).probe_dtm(fen)` and `.best_moves(fen)`
   (`rust/src/python.rs`, `_core.pyi`).
-- [ ] **Endgame game generator → `.oxg`.** Random winning start position (custom
+- [x] **Endgame game generator → `.oxg`.** Random winning start position (custom
   FEN), attacker picks at random among the lowest-DTM moves, defender plays the
-  highest-DTM move, ends in mate.
-- [ ] **Mixing endgame games into training** (~5–10% of each batch).
+  highest-DTM move, ends in mate. `rust/src/endgame.rs` + `rust/tools/endgame-gen`:
+  `cargo run --release -j 2 -p endgame-gen --manifest-path rust/Cargo.toml --
+  output/tablebases output/endgames.oxg --games 100000` (11 endgames in turn, random
+  symmetry and attacking color, ~5 s, 2.2M positions, 9 MB; `--seed` reproduces a file).
+  Start positions are uniform over table positions, so KRRvK / KQQvK games are short
+  (avg 8 / 4 plies); `--long-mates` draws the mate length uniformly first (KRRvK 14,
+  KQQvK 9 plies on average, but KRvK and KBNvK get shorter).
+- [x] **Mixing endgame games into training** (~5–10% of each batch).
+  `--endgames output/endgames.oxg --endgame-fraction 0.07` (`OxgDataset(extra=...)`):
+  the last 7% of every training batch, cycled through the file; validation stays on
+  `--data`. Typically with `--init-from` a trained checkpoint.
 - [ ] **Moves-left / discounted value target** from `ply_count − ply` in games that
   end in mate.
 - [ ] **Mate test** (mate rate and excess length vs DTM, perfect defender) as an

@@ -63,3 +63,12 @@ def test_resume_ignores_the_runs_init_from(tmp_path: Path) -> None:
     torch.save({"args": saved}, path)
     args = parse_args(["--resume", str(path)])
     assert args.init_from is None and args.resume == path
+
+
+def test_resume_rejects_changing_the_endgame_mix(tmp_path: Path) -> None:
+    path = tmp_path / "last.pt"
+    torch.save({"args": vars(parse_args(["--endgames", "endgames.oxg", "--endgame-fraction", "0.05"]))}, path)
+    args = parse_args(["--resume", str(path)])
+    assert (args.endgames, args.endgame_fraction) == (Path("endgames.oxg"), 0.05)
+    with pytest.raises(SystemExit):
+        parse_args(["--resume", str(path), "--endgame-fraction", "0.1"])

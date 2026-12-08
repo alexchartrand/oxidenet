@@ -12,6 +12,9 @@ Each run writes to runs/<timestamp>/ (or --out):
     curves.png          loss and accuracy curves, redrawn after every validation
 Resume an interrupted run with --resume runs/<timestamp>/last.pt (saved every --save-every steps).
 
+Mix endgame games (rust/tools/endgame-gen) into training with --endgames output/endgames.oxg: a share
+--endgame-fraction of every training batch comes from that file. Validation stays on --data only.
+
 Fine-tune a trained network in a new run with --init-from runs/<timestamp>/best.pt: only its weights
 are loaded (fresh optimizer, LR schedule and progress), its layer sizes are reused, and --data and the
 other options can change. New layers keep their own initialization; a tensor that grew along one
@@ -36,6 +39,8 @@ from oxidenet.training import TrainConfig, Trainer, init_weights, read_run_args
 # (--iterations isn't locked: the looped block's weights are shared, so it can change between sessions.)
 RESUME_LOCKED = (
     "data",
+    "endgames",
+    "endgame_fraction",
     "min_elo",
     "val_fraction",
     "batch_size",
@@ -62,6 +67,18 @@ def build_parser(*, suppress_defaults: bool = False) -> argparse.ArgumentParser:
         return argparse.SUPPRESS if suppress_defaults else value
 
     p.add_argument("--data", type=Path, default=default(Path("output/otb.oxg")))
+    p.add_argument(
+        "--endgames",
+        type=Path,
+        default=default(None),
+        help="endgame games (.oxg from endgame-gen) mixed into every training batch",
+    )
+    p.add_argument(
+        "--endgame-fraction",
+        type=float,
+        default=default(0.07),
+        help="share of each training batch taken from --endgames",
+    )
     p.add_argument("--out", type=Path, default=default(None), help="run directory (default: runs/<timestamp>)")
     p.add_argument("--epochs", type=int, default=default(10))
     p.add_argument("--batch-size", type=int, default=default(1024))
@@ -190,7 +207,14 @@ def run(argv: list[str] | None = None) -> int:
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 
     common = dict(batch_size=args.batch_size, min_elo=args.min_elo, val_fraction=args.val_fraction)
-    train_ds = OxgDataset(args.data, split="train", seed=args.seed, **common)
+    train_ds = OxgDataset(
+        args.data,
+        split="train",
+        seed=args.seed,
+        extra=args.endgames,
+        extra_fraction=args.endgame_fraction,
+        **common,
+    )
     val_ds = OxgDataset(args.data, split="val", shuffle=False, **common)
     if len(val_ds.positions) == 0:
         print("validation set is empty: raise --val-fraction", file=sys.stderr)
@@ -250,6 +274,11 @@ def run(argv: list[str] | None = None) -> int:
         f"{trainer.steps_per_epoch} steps/epoch | val: {val_ds.positions.num_games} games, "
         f"{len(val_ds.positions)} positions"
     )
+    if train_ds.extra_positions is not None:
+        print(
+            f"endgames: {train_ds.extra_positions.num_games} games, {len(train_ds.extra_positions)} positions "
+            f"from {args.endgames}, {train_ds.extra_size} of every {args.batch_size} training positions"
+        )
 
     best = trainer.fit()
     print(f"done: best val loss {best:.4f}, checkpoints and curves in {out}")

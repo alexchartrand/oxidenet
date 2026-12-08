@@ -76,7 +76,21 @@ def iter_batches(
     The first `start_batch` batches of the epoch are skipped without being built
     (to resume an interrupted epoch).
     """
-    n = len(positions)
+    for _, idx in _iter_indices(len(positions), batch_size, shuffle, seed, drop_last, shard, num_shards, start_batch):
+        yield Batch(*positions.get_batch(idx))
+
+
+def _iter_indices(
+    n: int,
+    batch_size: int,
+    shuffle: bool,
+    seed: int,
+    drop_last: bool,
+    shard: int,
+    num_shards: int,
+    start_batch: int,
+) -> Iterator[tuple[int, NDArray[np.uint64]]]:
+    """(k, positions of batch k) for the batches of one epoch that `iter_batches` builds."""
     # The order holds one index per position (every DataLoader worker has its own copy), so keep it
     # as small as possible: uint32 while it fits, shuffled in place, widened to uint64 batch by batch.
     order = np.arange(n, dtype=np.uint32 if n <= 2**32 else np.uint64)
@@ -85,7 +99,31 @@ def iter_batches(
     end = n - n % batch_size if drop_last else n
     for k, start in enumerate(range(0, end, batch_size)):
         if k >= start_batch and k % num_shards == shard:
-            yield Batch(*positions.get_batch(order[start : start + batch_size].astype(np.uint64)))
+            yield k, order[start : start + batch_size].astype(np.uint64)
+
+
+class _ExtraStream:
+    """Batch k of an endless stream of `size` positions from `positions`: the positions are cycled
+    in passes of `len(positions) // size` batches, each pass a fresh shuffle of `seed`. Any k can be
+    built directly, so workers and resumed epochs pick up the same positions."""
+
+    def __init__(self, positions: PositionSet, size: int, seed: int) -> None:
+        self.positions = positions
+        self.size = size
+        self.seed = seed
+        self.per_pass = len(positions) // size
+        self._pass = -1
+        self._order: NDArray[np.uint32] | None = None
+
+    def batch(self, k: int) -> Batch:
+        p, offset = divmod(k, self.per_pass)
+        if p != self._pass:
+            n = len(self.positions)
+            self._order = np.random.default_rng([self.seed, p]).permutation(n).astype(np.uint32)
+            self._pass = p
+        assert self._order is not None
+        idx = self._order[offset * self.size : (offset + 1) * self.size].astype(np.uint64)
+        return Batch(*self.positions.get_batch(idx))
 
 
 def _iterable_dataset_base() -> type:
@@ -102,6 +140,12 @@ class OxgDataset(_iterable_dataset_base()):  # type: ignore[misc]
     For a validation set, open the file twice with the same `val_fraction`,
     once with `split="train"` and once with `split="val"`: whole games are held
     out, so no position of a validation game is ever trained on.
+
+    With `extra` (e.g. endgame games from `endgame-gen`), a share `extra_fraction`
+    of every batch comes from that file instead (every game with a result, whatever
+    the Elo and split filters): `round(batch_size * extra_fraction)` positions, the
+    last ones of each batch. An epoch is still one pass over `path`; the extra file
+    is cycled, reshuffled on each pass through it.
 
     Use it with `DataLoader(ds, batch_size=None)`. Each epoch is a new shuffle
     of every position; call `set_epoch(epoch)` before iterating (as with
@@ -123,10 +167,14 @@ class OxgDataset(_iterable_dataset_base()):  # type: ignore[misc]
         require_result: bool = True,
         split: Literal["train", "val"] | None = None,
         val_fraction: float = 0.0,
+        extra: str | os.PathLike[str] | None = None,
+        extra_fraction: float = 0.0,
     ) -> None:
         import torch  # noqa: F401  # fail early if torch is missing
 
         super().__init__()
+        if not 0.0 <= extra_fraction < 1.0:
+            raise ValueError(f"extra_fraction must be in [0, 1), not {extra_fraction}")
         self.path = os.fspath(path)
         self.batch_size = batch_size
         self.shuffle = shuffle
@@ -136,18 +184,33 @@ class OxgDataset(_iterable_dataset_base()):  # type: ignore[misc]
         self.require_result = require_result
         self.split = split
         self.val_fraction = val_fraction
+        # At least one extra position per batch when asked for, and at least one main position.
+        self.extra_size = 0
+        if extra is not None and extra_fraction > 0:
+            self.extra_size = min(max(1, round(batch_size * extra_fraction)), batch_size - 1)
+        self.extra = os.fspath(extra) if extra is not None and self.extra_size > 0 else None
         self.epoch = 0
         self.start_batch = 0
-        self.positions = self._open()
+        self._open()
 
-    def _open(self) -> PositionSet:
-        return PositionSet(
+    @property
+    def main_size(self) -> int:
+        """Positions per batch from `path`."""
+        return self.batch_size - self.extra_size
+
+    def _open(self) -> None:
+        self.positions = PositionSet(
             self.path,
             min_elo=self.min_elo,
             require_result=self.require_result,
             split=self.split,
             val_fraction=self.val_fraction,
         )
+        self.extra_positions = PositionSet(self.extra) if self.extra else None
+        if self.extra_positions is not None and len(self.extra_positions) < self.extra_size:
+            raise ValueError(
+                f"{self.extra}: {len(self.extra_positions)} positions, fewer than the {self.extra_size} per batch"
+            )
 
     def set_epoch(self, epoch: int, start_batch: int = 0) -> None:
         """Shuffle of `epoch`, skipping its first `start_batch` batches (to resume mid-epoch)."""
@@ -157,7 +220,7 @@ class OxgDataset(_iterable_dataset_base()):  # type: ignore[misc]
     def __len__(self) -> int:
         """Batches per epoch."""
         n = len(self.positions)
-        return n // self.batch_size if self.drop_last else -(-n // self.batch_size)
+        return n // self.main_size if self.drop_last else -(-n // self.main_size)
 
     def __iter__(self) -> Iterator[dict[str, torch.Tensor]]:
         import torch
@@ -165,17 +228,22 @@ class OxgDataset(_iterable_dataset_base()):  # type: ignore[misc]
 
         info = get_worker_info()
         shard, num_shards = (info.id, info.num_workers) if info else (0, 1)
-        batches = iter_batches(
-            self.positions,
-            self.batch_size,
-            shuffle=self.shuffle,
-            seed=self.seed * 1_000_003 + self.epoch,
-            drop_last=self.drop_last,
-            shard=shard,
-            num_shards=num_shards,
-            start_batch=self.start_batch,
+        seed = self.seed * 1_000_003 + self.epoch
+        indices = _iter_indices(
+            len(self.positions),
+            self.main_size,
+            self.shuffle,
+            seed,
+            self.drop_last,
+            shard,
+            num_shards,
+            self.start_batch,
         )
-        for b in batches:
+        extra = _ExtraStream(self.extra_positions, self.extra_size, seed) if self.extra_positions else None
+        for k, idx in indices:
+            b = Batch(*self.positions.get_batch(idx))
+            if extra is not None:
+                b = Batch(*(np.concatenate(pair) for pair in zip(b, extra.batch(k))))
             # torch has no uint16 ops on most backends; widen the Elos.
             yield {
                 "planes": torch.from_numpy(b.planes),
@@ -192,9 +260,9 @@ class OxgDataset(_iterable_dataset_base()):  # type: ignore[misc]
     # in each DataLoader worker instead of copying it.
     def __getstate__(self) -> dict[str, object]:
         state = self.__dict__.copy()
-        del state["positions"]
+        del state["positions"], state["extra_positions"]
         return state
 
     def __setstate__(self, state: dict[str, object]) -> None:
         self.__dict__.update(state)
-        self.positions = self._open()
+        self._open()

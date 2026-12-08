@@ -120,3 +120,66 @@ def test_train_val_split_partitions_games(tmp_path: Path) -> None:
         PositionSet(path, split="test")
     with pytest.raises(ValueError):
         PositionSet(path, split="val", val_fraction=1.5)
+
+
+# One-ply games 1. Nf3 / 1. Nc3 / 1. a3 / 1. h3, white wins, unrated: the "endgame" file of the mixing tests.
+EXTRA_MOVES = [_move(6, 21), _move(1, 18), _move(8, 16), _move(15, 23)]
+EXTRA_POLICY = {frm * 64 + to for frm, to in [(6, 21), (1, 18), (8, 16), (15, 23)]}
+
+
+@pytest.fixture
+def extra(tmp_path: Path) -> Path:
+    path = tmp_path / "extra.oxg"
+    _write_oxg(path, [([mv], 0, 1) for mv in EXTRA_MOVES])
+    return path
+
+
+def test_extra_positions_fill_the_end_of_every_batch(oxg: Path, extra: Path) -> None:
+    pytest.importorskip("torch")
+    from oxidenet.data import OxgDataset
+
+    ds = OxgDataset(oxg, batch_size=2, min_elo=1200, extra=extra, extra_fraction=0.5)
+    assert (ds.main_size, ds.extra_size) == (1, 1)
+    assert len(ds) == 4  # one pass over the 4 main positions; Elo filter doesn't apply to the extra file
+    batches = list(ds)
+    assert len(batches) == 4
+    for b in batches:
+        assert b["policy"].shape == (2,) and b["planes"].shape[0] == 2
+        assert b["policy"][0].item() not in EXTRA_POLICY and b["policy"][1].item() in EXTRA_POLICY
+        assert b["value"][1].item() == 1  # white won, white to move
+    # The first pass over the extra file sees each of its positions once.
+    assert {b["policy"][1].item() for b in batches} == EXTRA_POLICY
+
+
+def test_extra_stream_is_resumable_and_sharded(oxg: Path, extra: Path) -> None:
+    pytest.importorskip("torch")
+    import pickle
+
+    from oxidenet.data import OxgDataset
+
+    ds = OxgDataset(oxg, batch_size=2, extra=extra, extra_fraction=0.5, seed=3)
+    assert len(ds) == 6  # longer than one pass over the extra file
+    full = [b["policy"].tolist() for b in ds]
+    assert {p[1] for p in full[:4]} == EXTRA_POLICY
+    ds.set_epoch(0, start_batch=4)
+    assert [b["policy"].tolist() for b in ds] == full[4:]
+    ds.set_epoch(1)
+    assert [b["policy"].tolist() for b in ds] != full
+    # A pickled copy (as sent to DataLoader workers) reopens both files.
+    copy = pickle.loads(pickle.dumps(ds))
+    assert copy.extra_positions is not None and len(copy.extra_positions) == 4
+    assert [b["policy"].tolist() for b in copy] == [b["policy"].tolist() for b in ds]
+
+
+def test_extra_fraction_bounds(oxg: Path, extra: Path) -> None:
+    pytest.importorskip("torch")
+    from oxidenet.data import OxgDataset
+
+    assert OxgDataset(oxg, batch_size=40, extra=extra, extra_fraction=0.07).extra_size == 3
+    assert OxgDataset(oxg, batch_size=100, extra=extra, extra_fraction=0.001).extra_size == 1
+    assert OxgDataset(oxg, batch_size=4, extra=extra, extra_fraction=0.0).extra_positions is None
+    assert OxgDataset(oxg, batch_size=1, extra=extra, extra_fraction=0.5).extra_positions is None
+    with pytest.raises(ValueError):
+        OxgDataset(oxg, batch_size=4, extra=extra, extra_fraction=1.0)
+    with pytest.raises(ValueError):
+        OxgDataset(oxg, batch_size=100, extra=extra, extra_fraction=0.5)  # 50 per batch, only 4 positions
