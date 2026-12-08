@@ -108,3 +108,34 @@ def test_amp_training_on_cuda(tmp_path: Path) -> None:
     resumed = Trainer(model, model.getOptimizer(), ds, ds, tmp_path / "run", device, config)
     resumed.resume(tmp_path / "run" / "last.pt")
     assert resumed.scaler.get_scale() == trainer.scaler.get_scale()
+
+
+class _Net(torch.nn.Module):
+    def __init__(self, inputs: int, head: bool = False) -> None:
+        super().__init__()
+        self.embed = torch.nn.Linear(inputs, 4)
+        self.out = torch.nn.Linear(4, 2)
+        if head:
+            self.extra = torch.nn.Linear(4, 1)
+
+
+def test_init_weights_loads_widens_and_keeps_new_layers(tmp_path: Path) -> None:
+    from oxidenet.training import init_weights
+
+    old = _Net(inputs=3)
+    torch.save({"model": old.state_dict()}, tmp_path / "best.pt")
+    new = _Net(inputs=5, head=True)
+    extra_before = new.extra.weight.clone()
+    report = init_weights(tmp_path / "best.pt", new)
+
+    assert torch.equal(new.out.weight, old.out.weight) and torch.equal(new.embed.bias, old.embed.bias)
+    assert torch.equal(new.embed.weight[:, :3], old.embed.weight)
+    assert torch.count_nonzero(new.embed.weight[:, 3:]) == 0
+    assert torch.equal(new.extra.weight, extra_before)
+    assert report.widened == ["embed.weight"]
+    assert sorted(report.fresh) == ["extra.bias", "extra.weight"]
+    assert report.reset == [] and report.dropped == []
+    # Zero weights on the new inputs: the network computes what the saved one did.
+    x = torch.randn(2, 3)
+    padded = torch.cat([x, torch.randn(2, 2)], dim=1)
+    assert torch.allclose(new.out(new.embed(padded)), old.out(old.embed(x)))

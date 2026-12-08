@@ -35,3 +35,31 @@ def test_resume_rejects_changing_the_split(ckpt: Path) -> None:
 def test_resume_rejects_changing_layer_sizes(ckpt: Path) -> None:
     with pytest.raises(SystemExit):
         parse_args(["--resume", str(ckpt), "--hidden", "2048"])
+
+
+def test_init_from_takes_only_the_layer_sizes(tmp_path: Path) -> None:
+    path = tmp_path / "best.pt"
+    saved = vars(parse_args(["--model", "mlp", "--hidden", "64", "--depth", "3", "--min-elo", "2000", "--epochs", "5"]))
+    torch.save({"args": saved}, path)
+    args = parse_args(["--init-from", str(path), "--data", "endgames.oxg", "--epochs", "2"])
+    assert (args.model, args.hidden, args.depth) == ("mlp", 64, 3)
+    assert (args.data, args.epochs, args.min_elo, args.init_from) == (Path("endgames.oxg"), 2, 1800, path)
+
+
+def test_init_from_rejects_changing_layer_sizes(ckpt: Path) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(["--init-from", str(ckpt), "--hidden", "2048"])
+
+
+def test_init_from_and_resume_dont_combine(ckpt: Path) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(["--init-from", str(ckpt), "--resume", str(ckpt)])
+
+
+def test_resume_ignores_the_runs_init_from(tmp_path: Path) -> None:
+    path = tmp_path / "last.pt"
+    saved = vars(parse_args([]))
+    saved["init_from"] = tmp_path / "gone.pt"
+    torch.save({"args": saved}, path)
+    args = parse_args(["--resume", str(path)])
+    assert args.init_from is None and args.resume == path

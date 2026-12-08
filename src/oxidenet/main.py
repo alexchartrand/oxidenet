@@ -11,6 +11,11 @@ Each run writes to runs/<timestamp>/ (or --out):
     metrics.csv         one row per log / validation step
     curves.png          loss and accuracy curves, redrawn after every validation
 Resume an interrupted run with --resume runs/<timestamp>/last.pt (saved every --save-every steps).
+
+Fine-tune a trained network in a new run with --init-from runs/<timestamp>/best.pt: only its weights
+are loaded (fresh optimizer, LR schedule and progress), its layer sizes are reused, and --data and the
+other options can change. New layers keep their own initialization; a tensor that grew along one
+dimension (new input planes appended at the end) keeps the old values and zeros for the new part.
 """
 
 from __future__ import annotations
@@ -24,7 +29,7 @@ import torch
 
 from oxidenet.data import OxgDataset
 from oxidenet.models import build_model
-from oxidenet.training import TrainConfig, Trainer, read_run_args
+from oxidenet.training import TrainConfig, Trainer, init_weights, read_run_args
 
 
 # Settings that define the data split, LR schedule and layer sizes: fixed for the life of a run.
@@ -44,6 +49,9 @@ RESUME_LOCKED = (
     "enc_layers",
     "loop_layers",
 )
+
+# Settings that define the network's layer sizes: taken from the checkpoint by --init-from.
+ARCHITECTURE = ("model", "hidden", "depth", "dim", "heads", "enc_layers", "loop_layers")
 
 
 def build_parser(*, suppress_defaults: bool = False) -> argparse.ArgumentParser:
@@ -120,19 +128,33 @@ def build_parser(*, suppress_defaults: bool = False) -> argparse.ArgumentParser:
         help="checkpoint to resume from; its run's settings are restored, and options given here override "
         f"them except {', '.join('--' + k.replace('_', '-') for k in RESUME_LOCKED)}",
     )
+    p.add_argument(
+        "--init-from",
+        type=Path,
+        default=default(None),
+        help="checkpoint whose weights start a new run (fine-tuning): its layer sizes are reused, "
+        "everything else (data, epochs, LR schedule...) comes from the options given here",
+    )
     return p
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parsed options. When resuming, settings come from (lowest to highest priority) the defaults,
-    the checkpoint's run, then the options given on the command line."""
+    the checkpoint's run, then the options given on the command line. With --init-from, only the layer
+    sizes come from the checkpoint."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.resume is not None and args.init_from is not None:
+        parser.error("--resume and --init-from can't be combined")
+    if args.init_from is not None:
+        return _with_init_architecture(parser, args, argv)
     if args.resume is None:
         return args
 
     given = vars(build_parser(suppress_defaults=True).parse_args(argv))
     saved = {k: v for k, v in read_run_args(args.resume).items() if k in vars(args)}
+    # The weights were loaded when that run started; resuming restores them from the checkpoint itself.
+    saved.pop("init_from", None)
     saved.setdefault("model", "mlp")  # runs from before --model were MLPs
     for key in RESUME_LOCKED:
         if key in given and key in saved and given[key] != saved[key]:
@@ -142,6 +164,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     # The run directory is where the checkpoint is now, unless redirected.
     merged["out"] = given.get("out")
     return argparse.Namespace(**merged)
+
+
+def _with_init_architecture(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, argv: list[str] | None
+) -> argparse.Namespace:
+    """`args` with the layer sizes of the --init-from checkpoint's run. Giving a different size is an
+    error: none of the saved weights would fit."""
+    given = vars(build_parser(suppress_defaults=True).parse_args(argv))
+    saved = read_run_args(args.init_from)
+    saved.setdefault("model", "mlp")  # runs from before --model were MLPs
+    for key in ARCHITECTURE:
+        if key not in saved:
+            continue
+        if key in given and given[key] != saved[key]:
+            flag = "--" + key.replace("_", "-")
+            parser.error(f"{flag} was {saved[key]} in the run of --init-from and can't be changed")
+        setattr(args, key, saved[key])
+    return args
 
 
 def run(argv: list[str] | None = None) -> int:
@@ -163,7 +203,19 @@ def run(argv: list[str] | None = None) -> int:
     else:
         out = Path("runs") / datetime.now().strftime("%Y%m%d-%H%M%S")
 
-    model = build_model(vars(args)).to(device)
+    model = build_model(vars(args))
+    if args.init_from:
+        report = init_weights(args.init_from, model)
+        print(
+            f"weights from {args.init_from}: {len(report.loaded)} tensors loaded, "
+            f"{len(report.widened)} widened, {len(report.fresh)} new, {len(report.reset)} reset "
+            f"(shape changed), {len(report.dropped)} dropped"
+        )
+        details = {"widened": report.widened, "new": report.fresh, "reset": report.reset, "dropped": report.dropped}
+        for label, keys in details.items():
+            if keys:
+                print(f"  {label}: {', '.join(keys)}")
+    model = model.to(device)
     if args.compile and device.type == "cuda":
         # In place, so state_dict keys (checkpoints) stay the same as without compiling. Dynamic
         # shapes: the number of legal-move tokens changes with every batch.

@@ -76,3 +76,56 @@ def load_checkpoint(
 def read_run_args(path: Path) -> dict[str, Any]:
     """The command-line settings a checkpoint was saved with ({} if it has none)."""
     return torch.load(path, map_location="cpu", weights_only=False).get("args", {})
+
+
+@dataclass
+class InitReport:
+    """What `init_weights` did with each of the model's tensors, by state_dict key."""
+
+    loaded: list[str] = field(default_factory=list)
+    """Copied as they were."""
+    widened: list[str] = field(default_factory=list)
+    """Grown along one dimension: the old values fill the leading slice, the new part is zero."""
+    fresh: list[str] = field(default_factory=list)
+    """Not in the checkpoint (a new layer or head): keep the model's own initialization."""
+    reset: list[str] = field(default_factory=list)
+    """In the checkpoint with a shape that can't be widened: keep the model's own initialization."""
+    dropped: list[str] = field(default_factory=list)
+    """In the checkpoint but not in the model: ignored."""
+
+
+def init_weights(path: Path, model: torch.nn.Module) -> InitReport:
+    """Starts `model` from the weights of a training checkpoint, for a new run that fine-tunes it.
+
+    Only the weights are read: the optimizer, LR schedule and progress start fresh. The model may
+    differ from the saved one:
+    - a new layer or head keeps its own initialization;
+    - a tensor that grew along one dimension (e.g. new input planes appended after the old ones) gets
+      the old values in its leading slice and zeros elsewhere, so the new inputs start with no
+      effect and the network initially behaves like the saved one.
+    """
+    saved = torch.load(path, map_location="cpu", weights_only=False)["model"]
+    report = InitReport(dropped=sorted(k for k in saved if k not in model.state_dict()))
+    with torch.no_grad():
+        for key, target in model.state_dict().items():
+            if key not in saved:
+                report.fresh.append(key)
+                continue
+            old = saved[key]
+            if old.shape == target.shape:
+                target.copy_(old)
+                report.loaded.append(key)
+            elif _grew_along_one_dim(old.shape, target.shape):
+                target.zero_()
+                target[tuple(slice(0, n) for n in old.shape)].copy_(old)
+                report.widened.append(key)
+            else:
+                report.reset.append(key)
+    return report
+
+
+def _grew_along_one_dim(old: torch.Size, new: torch.Size) -> bool:
+    if len(old) != len(new):
+        return False
+    changed = [(o, n) for o, n in zip(old, new) if o != n]
+    return len(changed) == 1 and changed[0][0] < changed[0][1]
