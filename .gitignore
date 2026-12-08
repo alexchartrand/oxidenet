@@ -19,3 +19,6 @@ output/
 
 # Training runs
 runs/
+
+# Reference papers (local only)
+docs/
