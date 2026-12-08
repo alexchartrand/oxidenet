@@ -5,8 +5,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from oxidenet.game import STARTING_FEN, Game  # noqa: E402
-from oxidenet.models import MLP  # noqa: E402
+from oxidenet.game import POLICY_SIZE, STARTING_FEN, Game  # noqa: E402
+from oxidenet.models import LOSS, MLP, WIN  # noqa: E402
 from oxidenet.uci import Engine, centipawns, load_model, parse_position, uci_loop  # noqa: E402
 
 
@@ -69,7 +69,7 @@ def test_avoids_stalemate(engine: Engine) -> None:
     fen = "k7/8/1Q6/8/8/8/8/7K w - - 0 1"
     engine.set_position(fen, [])
     engine.temperature = 5.0
-    _, stalemates = engine.check_moves(engine.game.legal_moves())
+    _, stalemates, _ = engine.check_moves(engine.game.legal_moves())
     assert any(stalemates)
     for _ in range(50):
         move, _ = engine.think()
@@ -97,3 +97,44 @@ def test_centipawns() -> None:
     assert centipawns(0.0) == 0
     assert centipawns(0.5) == -centipawns(-0.5) > 100
     assert centipawns(1.0) > centipawns(0.9) > 1000
+
+
+class FixedNet(torch.nn.Module):
+    """A network that always prefers `move` (in the position it is given) and has a fixed value."""
+
+    def __init__(self, game: Game, move: str, outcome: int) -> None:
+        super().__init__()
+        self.policy = torch.zeros(1, POLICY_SIZE)
+        self.policy[0, game.legal_move_indices()[game.legal_moves().index(move)]] = 10.0
+        self.value = torch.zeros(1, 3)
+        self.value[0, outcome] = 10.0
+
+    def forward(self, x: torch.Tensor, legal: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+        return self.policy, self.value
+
+
+# KRRK: white shuffled a rook a2-a3-a2 while black's king went g8-h8-g8, so a2a3 now repeats.
+KRRK = "6k1/8/8/8/8/8/R7/1R4K1 w - - 0 1"
+CYCLE = ["a2a3", "g8h8", "a3a2", "h8g8"]
+
+
+@pytest.mark.parametrize("outcome, expected_repeat", [(WIN, False), (LOSS, True)])
+def test_avoids_repetition_when_winning(outcome: int, expected_repeat: bool) -> None:
+    engine = Engine(torch.nn.Identity())
+    engine.set_position(KRRK, CYCLE)
+    engine.model = FixedNet(engine.game, "a2a3", outcome)
+    _, _, repeats = engine.check_moves(engine.game.legal_moves())
+    assert repeats[engine.game.legal_moves().index("a2a3")]
+    move, _ = engine.think()
+    assert (move == "a2a3") == expected_repeat
+    engine.game.make_move(move)
+    assert (engine.game.repetition_count() > 0) == expected_repeat
+
+
+def test_repeats_when_every_move_does() -> None:
+    # Pretend every move repeats: the filter then lets the policy's choice through.
+    engine = Engine(torch.nn.Identity())
+    engine.set_position(KRRK, CYCLE)
+    engine.model = FixedNet(engine.game, "a2a3", WIN)
+    engine.check_moves = lambda ms: (None, [False] * len(ms), [True] * len(ms))  # type: ignore[method-assign]
+    assert engine.think()[0] == "a2a3"

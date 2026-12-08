@@ -3,8 +3,9 @@
     uv run oxidenet-uci runs/<timestamp>/best.pt
 
 There is no search: each move is the network's most likely legal move (or one sampled from its
-policy when the Temperature option is above 0), except that a mate in one is always played and
-moves that stalemate the opponent are avoided. The value head's evaluation of the position is
+policy when the Temperature option is above 0), except that a mate in one is always played,
+moves that stalemate the opponent are avoided, and, when the value head says the side to move is
+winning, so are moves that recreate an earlier position of the game. The value head's evaluation of the position is
 reported as `info score cp` (or `score mate 1`) before each `bestmove`. Point the GUI at the `oxidenet-uci` script in the
 virtual environment (.venv/bin/oxidenet-uci) with the checkpoint as its argument.
 
@@ -27,6 +28,10 @@ from oxidenet.models import MLP, build_model, expected_score
 
 ENGINE_NAME = "OxideNET"
 ENGINE_AUTHOR = "Alexandre Chartrand"
+
+# Expected score (P(win) - P(loss)) above which the side to move counts as winning and avoids
+# repeating positions: about +2.8 pawns with `centipawns`.
+WINNING_SCORE = 0.5
 
 
 def load_model(path: Path, device: torch.device | str = "cpu") -> torch.nn.Module:
@@ -64,38 +69,47 @@ class Engine:
         for move in moves:
             self.game.make_move(move)
 
-    def check_moves(self, moves: list[str]) -> tuple[str | None, list[bool]]:
-        """(a move among `moves` that mates at once or None, whether each move stalemates the opponent)."""
-        stalemates = []
+    def check_moves(self, moves: list[str]) -> tuple[str | None, list[bool], list[bool]]:
+        """(a move among `moves` that mates at once or None, whether each move stalemates the
+        opponent, whether each move recreates a position already seen in the game)."""
+        stalemates, repeats = [], []
         for move in moves:
             self.game.make_move(move)
             mate, stalemate = self.game.is_checkmate(), self.game.is_stalemate()
+            repeat = self.game.repetition_count() > 0
             self.game.unmake_move()
             if mate:
-                return move, []
+                return move, [], []
             stalemates.append(stalemate)
-        return None, stalemates
+            repeats.append(repeat)
+        return None, stalemates, repeats
 
     @torch.inference_mode()
     def think(self) -> tuple[str | None, str]:
         """(move to play or None if the side to move has no legal move, UCI score for the side to
         move: `cp <centipawns>` from the value head, or `mate 1`).
 
-        A mate in one is always played, and moves that stalemate the opponent are only played when
-        every legal move does; otherwise the move comes from the policy."""
+        A mate in one is always played. Moves that stalemate the opponent are only played when every
+        legal move does. When the value head says the side to move is winning, moves that recreate
+        an earlier position are only played when every remaining move does (this breaks the cycles
+        a deterministic policy falls into in won endgames). Otherwise the move comes from the policy."""
         moves = self.game.legal_moves()
-        mate, stalemates = self.check_moves(moves)
+        mate, stalemates, repeats = self.check_moves(moves)
         if mate is not None:
             return mate, "mate 1"
         x = torch.from_numpy(self.game.encode()).to(self.device).float().unsqueeze(0)
         legal = torch.from_numpy(self.game.legal_mask()).to(self.device).unsqueeze(0)
         policy, value = self.model(x, legal)
-        score = f"cp {centipawns(float(expected_score(value[0])))}"
+        q = float(expected_score(value[0]))
+        score = f"cp {centipawns(q)}"
         if not moves:
             return None, score
-        logits = policy[0, self.game.legal_move_indices()]
-        if not all(stalemates):
-            logits = logits.masked_fill(torch.tensor(stalemates), float("-inf"))
+        banned = stalemates if not all(stalemates) else [False] * len(moves)
+        if q > WINNING_SCORE:
+            avoid = [b or r for b, r in zip(banned, repeats)]
+            if not all(avoid):
+                banned = avoid
+        logits = policy[0, self.game.legal_move_indices()].masked_fill(torch.tensor(banned, device=self.device), float("-inf"))
         if self.temperature > 0:
             i = int(torch.multinomial(torch.softmax(logits / self.temperature, 0), 1))
         else:

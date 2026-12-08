@@ -54,7 +54,7 @@ Python ↔ Rust boundary once per move. Items are ordered by expected payoff.
 
 See brain.md, "Endgames: learning to mate". Ordered by dependency.
 
-- [ ] **Repetition filter in the UCI** (`src/oxidenet/uci.py`). When the value head
+- [x] **Repetition filter in the UCI** (`src/oxidenet/uci.py`). When the value head
   says the side to move is winning, skip moves that recreate an earlier position of
   the game, unless every move does. Test with a KRRK position that cycled.
 - [ ] **DTM tablebase generator** (`rust/src/tablebase.rs`, core crate). Pawnless,
