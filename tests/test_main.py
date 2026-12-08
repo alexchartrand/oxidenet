@@ -72,3 +72,14 @@ def test_resume_rejects_changing_the_endgame_mix(tmp_path: Path) -> None:
     assert (args.endgames, args.endgame_fraction) == (Path("endgames.oxg"), 0.05)
     with pytest.raises(SystemExit):
         parse_args(["--resume", str(path), "--endgame-fraction", "0.1"])
+
+
+def test_runs_from_before_the_moves_left_head_resume_without_it(tmp_path: Path) -> None:
+    path = tmp_path / "last.pt"
+    saved = vars(parse_args([]))
+    del saved["moves_left_weight"]
+    torch.save({"args": saved}, path)
+    assert parse_args(["--resume", str(path)]).moves_left_weight == 0.0
+    with pytest.raises(SystemExit):  # adding the head would change the network mid-run
+        parse_args(["--resume", str(path), "--moves-left-weight", "0.1"])
+    assert parse_args([]).moves_left_weight > 0  # new runs have the head

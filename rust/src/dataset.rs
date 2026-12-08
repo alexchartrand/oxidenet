@@ -96,6 +96,22 @@ impl Filter {
     }
 }
 
+/// Game `i` of `file` ends in checkmate, with a result that agrees (the mated side lost).
+/// Only decisive games are replayed.
+fn ends_in_mate(file: &GameFile, i: usize) -> io::Result<bool> {
+    let record = file.record(i)?;
+    let loser = match record.header.outcome {
+        Outcome::WhiteWins => Color::Black,
+        Outcome::BlackWins => Color::White,
+        Outcome::Draw | Outcome::Unknown => return Ok(false),
+    };
+    let mut game = record.start()?;
+    for mv in record.moves() {
+        game.make_move(mv);
+    }
+    Ok(game.side_to_move() == loser && game.is_checkmate())
+}
+
 /// Mixes game ids so that consecutive ids land on either side of the split at random.
 fn splitmix64(x: u64) -> u64 {
     let mut z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -119,6 +135,9 @@ pub struct Labels {
     pub opponent_elo: u16,
     /// Half-moves since the last capture or pawn move, capped at 255.
     pub rule50: u8,
+    /// If the game ends in checkmate: plies left until mate, counting the move played from this
+    /// position (1 = this move mates). 0 if the game doesn't end in checkmate.
+    pub mate_plies: u16,
 }
 
 /// A [`GameFile`] plus a global position numbering over its kept games.
@@ -128,6 +147,8 @@ pub struct PositionSet {
     games: Vec<u32>,
     /// `starts[k]` = number of positions in `games[..k]`; one extra entry for the total.
     starts: Vec<u64>,
+    /// `mated[k]`: kept game k ends in checkmate (and its result says the mated side lost).
+    mated: Vec<bool>,
 }
 
 impl PositionSet {
@@ -141,7 +162,8 @@ impl PositionSet {
                 starts.push(starts.last().unwrap() + h.plies as u64);
             }
         }
-        Ok(Self { file, games, starts })
+        let mated = games.par_iter().map(|&i| ends_in_mate(&file, i as usize)).collect::<io::Result<_>>()?;
+        Ok(Self { file, games, starts, mated })
     }
 
     /// Number of positions.
@@ -160,17 +182,23 @@ impl PositionSet {
 
     /// (index into the file, ply) of position `pos`. Panics if `pos >= len()`.
     pub fn locate(&self, pos: u64) -> (usize, usize) {
+        let (k, ply) = self.locate_kept(pos);
+        (self.games[k] as usize, ply)
+    }
+
+    /// (kept game index, ply) of position `pos`. Panics if `pos >= len()`.
+    fn locate_kept(&self, pos: u64) -> (usize, usize) {
         assert!(pos < self.len(), "position {pos} out of range ({} positions)", self.len());
         // Last k with starts[k] <= pos.
         let k = self.starts.partition_point(|&s| s <= pos) - 1;
-        (self.games[k] as usize, (pos - self.starts[k]) as usize)
+        (k, (pos - self.starts[k]) as usize)
     }
 
     /// Writes position `pos` into `planes` (`ENCODED_LEN` bytes) and its legal-move
     /// mask into `legal` (`POLICY_SIZE` entries), and returns its labels.
     pub fn sample_into(&self, pos: u64, planes: &mut [u8], legal: &mut [bool]) -> io::Result<Labels> {
-        let (game_idx, ply) = self.locate(pos);
-        let record = self.file.record(game_idx)?;
+        let (k, ply) = self.locate_kept(pos);
+        let record = self.file.record(self.games[k] as usize)?;
         let (game, mv) = record.position(ply)?;
         encode_into(&game, planes);
         legal_mask_into(&game, legal);
@@ -185,6 +213,7 @@ impl PositionSet {
             (Outcome::WhiteWins, Color::Black) | (Outcome::BlackWins, Color::White) => -1,
             (Outcome::Draw | Outcome::Unknown, _) => 0,
         };
+        let mate_plies = if self.mated[k] { (h.plies - ply) as u16 } else { 0 };
         Ok(Labels {
             turn: u8::from(stm == Color::White),
             policy: policy_index(mv, stm) as u16,
@@ -192,6 +221,7 @@ impl PositionSet {
             mover_elo,
             opponent_elo,
             rule50: game.halfmove_clock().min(255) as u8,
+            mate_plies,
         })
     }
 
@@ -302,10 +332,19 @@ mod tests {
             mover_elo: 1500,
             opponent_elo: 1600,
             rule50: 0,
+            mate_plies: 4,
         };
         assert_eq!(labels[1], first);
         // Ply 3, 2... Qh4#: black to move and black wins; the queen move is mirrored (d1-h5).
-        let last = Labels { turn: 0, policy: (3 * 64 + 39) as u16, value: 1, mover_elo: 1600, opponent_elo: 1500, rule50: 0 };
+        let last = Labels {
+            turn: 0,
+            policy: (3 * 64 + 39) as u16,
+            value: 1,
+            mover_elo: 1600,
+            opponent_elo: 1500,
+            rule50: 0,
+            mate_plies: 1,
+        };
         assert_eq!(labels[0], last);
         assert_eq!(&planes[ENCODED_LEN..2 * ENCODED_LEN], crate::encode::encode(&start));
 
@@ -315,6 +354,28 @@ mod tests {
         for (mask, label) in masks.iter().zip(&labels) {
             assert!(mask[label.policy as usize]);
         }
+    }
+
+    #[test]
+    fn mate_plies_only_for_games_ending_in_mate() {
+        let set = PositionSet::new(
+            file(&[
+                ("1. f3 e5 2. g4 Qh4# 0-1", 0),
+                ("1. f3 e5 2. g4 Qf6 0-1", 0), // resigned, not mated
+                ("1. f3 e5 2. g4 Qh4# 1-0", 0), // result contradicts the mate
+                ("1. d4 d5 1/2-1/2", 0),
+            ]),
+            Filter::default(),
+        )
+        .unwrap();
+        let n = set.len() as usize;
+        let mut planes = vec![0; n * ENCODED_LEN];
+        let mut legal = vec![false; n * POLICY_SIZE];
+        let mut labels = vec![Labels::default(); n];
+        let all: Vec<u64> = (0..set.len()).collect();
+        set.sample_batch(&all, &mut planes, &mut legal, &mut labels).unwrap();
+        let mate_plies: Vec<u16> = labels.iter().map(|l| l.mate_plies).collect();
+        assert_eq!(mate_plies, [4, 3, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]

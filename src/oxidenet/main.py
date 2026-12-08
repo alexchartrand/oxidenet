@@ -14,6 +14,8 @@ Resume an interrupted run with --resume runs/<timestamp>/last.pt (saved every --
 
 Mix endgame games (rust/tools/endgame-gen) into training with --endgames output/endgames.oxg: a share
 --endgame-fraction of every training batch comes from that file. Validation stays on --data only.
+--moves-left-weight (default 0.1, 0 for none) trains a per-move head predicting the plies to mate,
+which the engine (oxidenet-uci) uses to pick the fastest mate among its top moves when winning.
 
 Fine-tune a trained network in a new run with --init-from runs/<timestamp>/best.pt: only its weights
 are loaded (fresh optimizer, LR schedule and progress), its layer sizes are reused, and --data and the
@@ -53,6 +55,7 @@ RESUME_LOCKED = (
     "heads",
     "enc_layers",
     "loop_layers",
+    "moves_left_weight",  # > 0 adds the moves-left head
 )
 
 # Settings that define the network's layer sizes: taken from the checkpoint by --init-from.
@@ -98,6 +101,13 @@ def build_parser(*, suppress_defaults: bool = False) -> argparse.ArgumentParser:
         type=float,
         default=default(0.5),
         help="weight of the value loss: total loss = policy loss + value_weight * value loss",
+    )
+    p.add_argument(
+        "--moves-left-weight",
+        type=float,
+        default=default(0.1),
+        help="weight of the moves-left loss: a per-move head predicting plies to mate, trained on games "
+        "that end in mate, used by the engine to pick the fastest mate among its top moves; 0: no head",
     )
     p.add_argument(
         "--num-workers",
@@ -161,6 +171,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     sizes come from the checkpoint."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.moves_left_weight < 0:
+        parser.error(f"--moves-left-weight must be >= 0, not {args.moves_left_weight}")
     if args.resume is not None and args.init_from is not None:
         parser.error("--resume and --init-from can't be combined")
     if args.init_from is not None:
@@ -173,6 +185,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     # The weights were loaded when that run started; resuming restores them from the checkpoint itself.
     saved.pop("init_from", None)
     saved.setdefault("model", "mlp")  # runs from before --model were MLPs
+    saved.setdefault("moves_left_weight", 0.0)  # runs from before the moves-left head have none
     for key in RESUME_LOCKED:
         if key in given and key in saved and given[key] != saved[key]:
             flag = "--" + key.replace("_", "-")
@@ -252,6 +265,7 @@ def run(argv: list[str] | None = None) -> int:
         warmup_steps=args.warmup_steps,
         grad_clip=args.grad_clip,
         value_weight=args.value_weight,
+        moves_left_weight=args.moves_left_weight,
         num_workers=args.num_workers,
         save_every=args.save_every,
         amp=args.amp,

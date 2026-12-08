@@ -232,6 +232,7 @@ type Batch<'py> = (
     Bound<'py, PyArray1<u16>>,
     Bound<'py, PyArray1<u16>>,
     Bound<'py, PyArray1<u8>>,
+    Bound<'py, PyArray1<u16>>,
 );
 
 #[pymethods]
@@ -303,6 +304,7 @@ impl PyPositionSet {
             Array1::from_iter(labels.iter().map(|l| l.mover_elo)).into_pyarray(py),
             Array1::from_iter(labels.iter().map(|l| l.opponent_elo)).into_pyarray(py),
             Array1::from_iter(labels.iter().map(|l| l.rule50)).into_pyarray(py),
+            Array1::from_iter(labels.iter().map(|l| l.mate_plies)).into_pyarray(py),
         ))
     }
 }

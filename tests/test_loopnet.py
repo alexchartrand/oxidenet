@@ -18,8 +18,8 @@ from test_data import FOOLS_MATE, _write_oxg  # noqa: E402
 PROMOTIONS = "r1n1k3/1P6/8/8/8/8/6p1/4K2R {} K - 0 1"
 
 
-def small_net(iterations: int = 3) -> LoopNet:
-    return LoopNet(dim=32, heads=4, enc_layers=1, loop_layers=1, iterations=iterations)
+def small_net(iterations: int = 3, moves_left: bool = True) -> LoopNet:
+    return LoopNet(dim=32, heads=4, enc_layers=1, loop_layers=1, iterations=iterations, moves_left=moves_left)
 
 
 def inputs(*fens: str) -> tuple[torch.Tensor, torch.Tensor]:
@@ -49,9 +49,11 @@ def test_move_tables_match_policy_indices(side: str) -> None:
 def test_eval_output_is_finite_exactly_on_legal_moves() -> None:
     torch.manual_seed(0)
     x, legal = inputs(PROMOTIONS.format("w"), PROMOTIONS.format("b"), Game().fen())
-    policy, value = small_net().eval()(x, legal)
-    assert policy.shape == (3, POLICY_SIZE) and value.shape == (3, 3)
+    policy, value, moves_left = small_net().eval()(x, legal)
+    assert policy.shape == (3, POLICY_SIZE) and value.shape == (3, 3) and moves_left.shape == (3, POLICY_SIZE)
     assert torch.equal(torch.isfinite(policy), legal)
+    assert (moves_left[~legal] == 0).all()
+    assert small_net(moves_left=False).eval()(x, legal)[2] is None
 
 
 def test_training_returns_every_iteration() -> None:
@@ -60,9 +62,9 @@ def test_training_returns_every_iteration() -> None:
     net = small_net(iterations=3).train()
     sizes = set()
     for _ in range(20):
-        policy, value = net(x, legal)
+        policy, value, moves_left = net(x, legal)
         assert policy.shape[1:] == (2, POLICY_SIZE) and value.shape[1:] == (2, 3)
-        assert policy.shape[0] == value.shape[0]
+        assert policy.shape[0] == value.shape[0] == moves_left.shape[0]
         sizes.add(policy.shape[0])
     assert sizes == {2, 3, 4}  # iterations 0..T for T in 1..3
 
@@ -112,10 +114,12 @@ def test_deep_supervision_loss_and_backward() -> None:
         "legal": legal,
         "policy": legal.float().argmax(1),
         "value": torch.tensor([1, 0, -1], dtype=torch.int8),
+        "mate_plies": torch.tensor([3, 0, 1], dtype=torch.int32),
     }
     net = small_net().train()
-    losses = compute_losses(net, batch, torch.device("cpu"))
+    losses = compute_losses(net, batch, torch.device("cpu"), moves_left_weight=0.1)
     assert losses.policy_logits.shape == (3, POLICY_SIZE) and math.isfinite(losses.total.item())
+    assert losses.moves_left.item() > 0
     losses.total.backward()
     assert all(p.grad is not None for p in net.parameters())
 

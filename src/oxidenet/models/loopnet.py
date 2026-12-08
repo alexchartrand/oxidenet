@@ -8,6 +8,7 @@ prior, then a weight-tied block that refines the legal moves for T iterations (s
                     looped block x T: joint attention over [64 squares + legal moves]
                                               │
                     per-move logit = prior + correction        board WDL from the squares
+                    per-move moves-left (optional)
 
 Iteration 0 is the prior alone. In training mode, T is drawn uniformly from 1..`iterations` for
 each batch and the outputs of every iteration 0..T are returned stacked (deep supervision), so
@@ -55,7 +56,8 @@ def _layer(dim: int, heads: int, ff_mult: int) -> nn.TransformerEncoderLayer:
 
 class LoopNet(nn.Module):
     """Square transformer + looped legal-move refinement. Policy logits over POLICY_SIZE moves
-    (non-legal moves at -inf) and value logits over (win, draw, loss) for the side to move."""
+    (non-legal moves at -inf), value logits over (win, draw, loss) for the side to move and, with
+    `moves_left`, a moves-left estimate per legal move from its token (see `moves_left_plies`)."""
 
     def __init__(
         self,
@@ -67,6 +69,7 @@ class LoopNet(nn.Module):
         ff_mult: int = 2,
         value_hidden: int = 128,
         loop_chunks: int = 4,
+        moves_left: bool = False,
     ) -> None:
         super().__init__()
         self.iterations = iterations
@@ -105,6 +108,7 @@ class LoopNet(nn.Module):
         self.value_head = nn.Sequential(
             nn.LayerNorm(dim), nn.Linear(dim, value_hidden), nn.GELU(), nn.Linear(value_hidden, 3)
         )
+        self.moves_left_head = nn.Sequential(nn.LayerNorm(dim), nn.Linear(dim, 1)) if moves_left else None
 
         frm, to, promo = move_tables()
         self.register_buffer("move_from_sq", frm, persistent=False)
@@ -121,18 +125,22 @@ class LoopNet(nn.Module):
         under = grid[:, self.under_grid] + offsets[:, self.under_offset]
         return torch.cat([grid, under], dim=1)
 
-    def readout(self, z: torch.Tensor, prior: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """(per-move logits (N, M), value logits (N, 3)) from the joint state z (N, 64 + M, dim)."""
-        return prior + self.move_head(z[:, 64:]).squeeze(-1), self.value_head(z[:, :64].mean(1))
+    def readout(self, z: torch.Tensor, prior: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """(per-move logits (N, M), value logits (N, 3), per-move moves-left (N, M) or None) from the
+        joint state z (N, 64 + M, dim)."""
+        moves = z[:, 64:]
+        moves_left = None if self.moves_left_head is None else self.moves_left_head(moves).squeeze(-1)
+        return prior + self.move_head(moves).squeeze(-1), self.value_head(z[:, :64].mean(1)), moves_left
 
     def forward(
         self, x: torch.Tensor, legal: torch.Tensor, iterations: int | None = None
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """x: (N, NUM_PLANES, 8, 8) planes. legal: (N, POLICY_SIZE) bool mask of the legal moves.
 
-        Eval mode: (policy logits (N, POLICY_SIZE), value logits (N, 3)) after `iterations`
-        (default self.iterations). Training mode: the same for every iteration 0..T stacked on a
-        leading axis, (T + 1, N, POLICY_SIZE) and (T + 1, N, 3), T random in 1..self.iterations."""
+        Eval mode: (policy logits (N, POLICY_SIZE), value logits (N, 3), moves-left (N, POLICY_SIZE),
+        0 for non-legal moves, or None without the head) after `iterations` (default self.iterations).
+        Training mode: the same for every iteration 0..T stacked on a leading axis, (T + 1, N, POLICY_SIZE),
+        (T + 1, N, 3) and (T + 1, N, POLICY_SIZE), T random in 1..self.iterations."""
         if self.training:
             steps = int(torch.randint(1, self.iterations + 1, ()))
         else:
@@ -149,26 +157,29 @@ class LoopNet(nn.Module):
         counts = legal.sum(1)
         chunks = max(1, min(self.loop_chunks, x.shape[0] // self.min_chunk_size))
         if chunks == 1:
-            policies, values = self.refine(h, legal, counts, steps)
+            outputs = self.refine(h, legal, counts, steps)
         else:
             order = counts.argsort()
             parts = [
                 self.refine(h[c], legal[c], counts[c], steps) for c in order.tensor_split(chunks)
             ]
             inverse = order.argsort()
-            policies = torch.cat([p for p, _ in parts], dim=-2)[..., inverse, :]
-            values = torch.cat([v for _, v in parts], dim=-2)[..., inverse, :]
-        if self.training:
-            return policies, values
-        return policies[-1], values[-1]
+            outputs = tuple(
+                None if part[0] is None else torch.cat(part, dim=-2)[..., inverse, :] for part in zip(*parts)
+            )
+        if not self.training:
+            outputs = tuple(None if o is None else o[-1] for o in outputs)
+        policies, values, moves_left = outputs
+        return policies, values, moves_left
 
     def refine(
         self, h: torch.Tensor, legal: torch.Tensor, counts: torch.Tensor, steps: int
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """Looped refinement of the legal moves, from the encoded squares h (N, 64, dim).
 
-        Training mode: every iteration 0..steps stacked, (steps + 1, N, POLICY_SIZE) policy logits and
-        (steps + 1, N, 3) value logits. Eval mode: only the last iteration, (1, N, POLICY_SIZE) and (1, N, 3)."""
+        Training mode: every iteration 0..steps stacked, (steps + 1, N, POLICY_SIZE) policy logits,
+        (steps + 1, N, 3) value logits and (steps + 1, N, POLICY_SIZE) moves-left (None without the head).
+        Eval mode: only the last iteration, (1, N, ...)."""
         n = h.shape[0]
         # Legal moves first, padded to the largest move count.
         m = max(int(counts.max()), 1)
@@ -195,13 +206,16 @@ class LoopNet(nn.Module):
 
         if not self.training:
             outputs = outputs[-1:]
-        policies, values = [], []
-        for move_logits, value in outputs:
+        policies, values, moves_left = [], [], []
+        for move_logits, value, left in outputs:
             policy = torch.full((n, POLICY_SIZE), float("-inf"), device=h.device)
             policy.scatter_(1, idx, move_logits.float().masked_fill(pad, float("-inf")))
             policies.append(policy)
             values.append(value)
-        return torch.stack(policies), torch.stack(values)
+            if left is not None:
+                full = torch.zeros((n, POLICY_SIZE), device=h.device)  # 0 for non-legal moves
+                moves_left.append(full.scatter_(1, idx, left.float().masked_fill(pad, 0.0)))
+        return torch.stack(policies), torch.stack(values), torch.stack(moves_left) if moves_left else None
 
     def getOptimizer(self) -> optim.Optimizer:
         return optim.AdamW(self.parameters(), lr=5e-4, weight_decay=0.01)

@@ -33,11 +33,25 @@ class Losses:
     """(N,) game result class for the side to move (WIN, DRAW or LOSS)."""
     policy: torch.Tensor
     value: torch.Tensor
+    moves_left: torch.Tensor
+    """Huber loss of the moves-left head on the move played, over positions of games that end in
+    mate (0 without the head or without such positions)."""
     total: torch.Tensor
-    """policy + value_weight * value: the loss that is minimised."""
+    """policy + value_weight * value + moves_left_weight * moves_left: the loss that is minimised."""
 
     def detach(self) -> Losses:
         return Losses(*(t.detach() for t in vars(self).values()))
+
+
+def moves_left_loss(moves_left: torch.Tensor, policy_target: torch.Tensor, mate_plies: torch.Tensor) -> torch.Tensor:
+    """Huber loss of the moves-left outputs `moves_left` (K, N, POLICY_SIZE) at the move played
+    against log(1 + plies to mate after it), over the positions of games that end in mate."""
+    mated = mate_plies > 0
+    pred = moves_left.gather(2, policy_target.expand(moves_left.shape[0], -1)[..., None]).squeeze(2)
+    if not mated.any():
+        return pred.sum() * 0.0  # keeps the graph (and every parameter's gradient) defined
+    target = torch.log1p((mate_plies[mated] - 1).float())
+    return F.smooth_l1_loss(pred[:, mated], target.expand(pred.shape[0], -1))
 
 
 def compute_losses(
@@ -46,8 +60,12 @@ def compute_losses(
     device: torch.device,
     value_weight: float = 1.0,
     amp: bool = False,
+    moves_left_weight: float = 0.0,
 ) -> Losses:
     """Policy cross-entropy over legal moves, plus value cross-entropy over the game result.
+
+    If the model has a moves-left head (a third output that isn't None), its loss (see
+    `moves_left_loss`) is added with `moves_left_weight`.
 
     The model is called as `model(planes, legal)`. It may return one output per refinement
     iteration stacked on a leading axis ((K, N, POLICY_SIZE) and (K, N, 3), LoopNet in training
@@ -62,14 +80,20 @@ def compute_losses(
     # Result for the side to move: 1 win, 0 draw, -1 loss -> classes WIN (0), DRAW (1), LOSS (2).
     value_target = 1 - batch["value"].to(device, non_blocking=True).long()
     with torch.autocast(device.type, dtype=torch.float16, enabled=amp and device.type == "cuda"):
-        policy_logits, value_logits = model(planes, legal)
+        policy_logits, value_logits, moves_left = model(planes, legal)
     policy_logits, value_logits = policy_logits.float(), value_logits.float()
     if policy_logits.dim() == 2:
         policy_logits, value_logits = policy_logits[None], value_logits[None]
+        moves_left = None if moves_left is None else moves_left[None]
     steps = policy_logits.shape[0]
     policy_logits = policy_logits.masked_fill(~legal, float("-inf"))
     p_loss = F.cross_entropy(policy_logits.flatten(0, 1), policy_target.repeat(steps))
     v_loss = F.cross_entropy(value_logits.flatten(0, 1), value_target.repeat(steps))
+    if moves_left is None:
+        ml_loss = torch.zeros((), device=device)
+    else:
+        mate_plies = batch["mate_plies"].to(device, non_blocking=True)
+        ml_loss = moves_left_loss(moves_left.float(), policy_target, mate_plies)
     return Losses(
         policy_logits[-1],
         policy_target,
@@ -77,7 +101,8 @@ def compute_losses(
         value_target,
         p_loss,
         v_loss,
-        p_loss + value_weight * v_loss,
+        ml_loss,
+        p_loss + value_weight * v_loss + moves_left_weight * ml_loss,
     )
 
 
@@ -89,6 +114,7 @@ def evaluate(
     max_batches: int = 0,
     value_weight: float = 1.0,
     amp: bool = False,
+    moves_left_weight: float = 0.0,
 ) -> dict[str, float]:
     """Loss and accuracy over `loader` (its first `max_batches` batches if non-zero), in eval mode."""
     was_training = model.training
@@ -97,7 +123,7 @@ def evaluate(
     for i, batch in enumerate(loader):
         if max_batches and i >= max_batches:
             break
-        meter.update(compute_losses(model, batch, device, value_weight, amp))
+        meter.update(compute_losses(model, batch, device, value_weight, amp, moves_left_weight))
     model.train(was_training)
     return meter.summary()
 
@@ -127,6 +153,8 @@ class TrainConfig:
     """Max gradient norm (0: off)."""
     value_weight: float = 0.5
     """Weight of the value loss in the total loss (policy loss + value_weight * value loss)."""
+    moves_left_weight: float = 0.0
+    """Weight of the moves-left loss (used only if the model has a moves-left head)."""
     num_workers: int = 0
     """DataLoader worker processes preparing training batches in the background (0: in the main process)."""
     amp: bool = True
@@ -181,7 +209,13 @@ class Trainer:
         """Evaluates on the validation set, logs and plots, and saves best.pt on a new best total loss."""
         p = self.progress
         metrics = evaluate(
-            self.model, self.val_loader, self.device, self.config.max_val_batches, self.config.value_weight, self.amp
+            self.model,
+            self.val_loader,
+            self.device,
+            self.config.max_val_batches,
+            self.config.value_weight,
+            self.amp,
+            self.config.moves_left_weight,
         )
         self.history.add("val", p.step, epoch, metrics, time=time.time())
         plot_curves(self.history.rows, self.out / "curves.png")
@@ -191,13 +225,17 @@ class Trainer:
             self.save("best.pt")
         print(
             f"  val   step {p.step:>7} | loss {metrics['loss']:.4f} | policy {metrics['policy_loss']:.4f} "
-            f"| value {metrics['value_loss']:.4f} | top1 {metrics['top1']:.3f} | top5 {metrics['top5']:.3f} "
+            f"| value {metrics['value_loss']:.4f} | moves left {metrics['moves_left_loss']:.4f} "
+            f"| top1 {metrics['top1']:.3f} | top5 {metrics['top5']:.3f} "
             f"| wdl acc {metrics['value_acc']:.3f}{'  *best*' if improved else ''}"
         )
         return metrics
 
     def train_step(self, batch: dict[str, torch.Tensor]) -> Losses:
-        losses = compute_losses(self.model, batch, self.device, self.config.value_weight, self.amp)
+        cfg = self.config
+        losses = compute_losses(
+            self.model, batch, self.device, cfg.value_weight, self.amp, cfg.moves_left_weight
+        )
         self.optimizer.zero_grad(set_to_none=True)
         # The scaler is a pass-through when amp is off.
         self.scaler.scale(losses.total).backward()
@@ -226,7 +264,8 @@ class Trainer:
                 self.history.add("train", p.step, at, m, lr=lr, time=time.time())
                 print(
                     f"epoch {epoch + 1}/{cfg.epochs} step {p.step:>7} | loss {m['loss']:.4f} "
-                    f"| policy {m['policy_loss']:.4f} | value {m['value_loss']:.4f} | top1 {m['top1']:.3f} "
+                    f"| policy {m['policy_loss']:.4f} | value {m['value_loss']:.4f} "
+                    f"| moves left {m['moves_left_loss']:.4f} | top1 {m['top1']:.3f} "
                     f"| lr {lr:.2e} | {rate:,.0f} pos/s"
                 )
                 meter, t0 = Meter(), time.time()

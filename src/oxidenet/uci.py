@@ -5,7 +5,9 @@
 There is no search: each move is the network's most likely legal move (or one sampled from its
 policy when the Temperature option is above 0), except that a mate in one is always played,
 moves that stalemate the opponent are avoided, and, when the value head says the side to move is
-winning, so are moves that recreate an earlier position of the game. The value head's evaluation of the position is
+winning, so are moves that recreate an earlier position of the game. When winning, a network with a
+moves-left head (trained with --moves-left-weight) plays, among the moves the policy rates at least
+MOVES_LEFT_MARGIN times its top move, the one it expects to mate soonest. The value head's evaluation of the position is
 reported as `info score cp` (or `score mate 1`) before each `bestmove`. Point the GUI at the `oxidenet-uci` script in the
 virtual environment (.venv/bin/oxidenet-uci) with the checkpoint as its argument.
 
@@ -24,7 +26,7 @@ from typing import TextIO
 import torch
 
 from oxidenet.game import STARTING_FEN, Game
-from oxidenet.models import MLP, build_model, expected_score
+from oxidenet.models import MLP, build_model, expected_score, moves_left_plies
 
 ENGINE_NAME = "OxideNET"
 ENGINE_AUTHOR = "Alexandre Chartrand"
@@ -32,6 +34,10 @@ ENGINE_AUTHOR = "Alexandre Chartrand"
 # Expected score (P(win) - P(loss)) above which the side to move counts as winning and avoids
 # repeating positions: about +2.8 pawns with `centipawns`.
 WINNING_SCORE = 0.5
+
+# When winning, the moves-left head picks among the moves whose policy probability is at least this
+# fraction of the top move's (0: off).
+MOVES_LEFT_MARGIN = 0.5
 
 
 def load_model(path: Path, device: torch.device | str = "cpu") -> torch.nn.Module:
@@ -46,7 +52,12 @@ def load_model(path: Path, device: torch.device | str = "cpu") -> torch.nn.Modul
     if "value.0.weight" not in state:
         raise ValueError(f"{path} was saved before the value head was added: retrain it")
     trunk = [k for k in state if k.startswith("trunk.") and k.endswith(".weight")]
-    model = MLP(hidden=state["policy.weight"].shape[1], depth=len(trunk), value_hidden=state["value.0.weight"].shape[0])
+    model = MLP(
+        hidden=state["policy.weight"].shape[1],
+        depth=len(trunk),
+        value_hidden=state["value.0.weight"].shape[0],
+        moves_left="moves_left.weight" in state,
+    )
     model.load_state_dict(state)
     return model.to(device).eval()
 
@@ -58,10 +69,17 @@ def centipawns(q: float) -> int:
 
 
 class Engine:
-    def __init__(self, model: torch.nn.Module, device: torch.device | str = "cpu", temperature: float = 0.0) -> None:
+    def __init__(
+        self,
+        model: torch.nn.Module,
+        device: torch.device | str = "cpu",
+        temperature: float = 0.0,
+        moves_left_margin: float = MOVES_LEFT_MARGIN,
+    ) -> None:
         self.model = model
         self.device = device
         self.temperature = temperature
+        self.moves_left_margin = moves_left_margin
         self.game = Game()
 
     def set_position(self, fen: str, moves: list[str]) -> None:
@@ -92,14 +110,16 @@ class Engine:
         A mate in one is always played. Moves that stalemate the opponent are only played when every
         legal move does. When the value head says the side to move is winning, moves that recreate
         an earlier position are only played when every remaining move does (this breaks the cycles
-        a deterministic policy falls into in won endgames). Otherwise the move comes from the policy."""
+        a deterministic policy falls into in won endgames), and, with a moves-left head and temperature
+        0, the move expected to mate soonest is played among those the policy rates at least
+        `moves_left_margin` times its top move. Otherwise the move comes from the policy."""
         moves = self.game.legal_moves()
         mate, stalemates, repeats = self.check_moves(moves)
         if mate is not None:
             return mate, "mate 1"
         x = torch.from_numpy(self.game.encode()).to(self.device).float().unsqueeze(0)
         legal = torch.from_numpy(self.game.legal_mask()).to(self.device).unsqueeze(0)
-        policy, value = self.model(x, legal)
+        policy, value, moves_left = self.model(x, legal)
         q = float(expected_score(value[0]))
         score = f"cp {centipawns(q)}"
         if not moves:
@@ -109,9 +129,15 @@ class Engine:
             avoid = [b or r for b, r in zip(banned, repeats)]
             if not all(avoid):
                 banned = avoid
-        logits = policy[0, self.game.legal_move_indices()].masked_fill(torch.tensor(banned, device=self.device), float("-inf"))
+        indices = self.game.legal_move_indices()
+        logits = policy[0, indices].masked_fill(torch.tensor(banned, device=self.device), float("-inf"))
         if self.temperature > 0:
             i = int(torch.multinomial(torch.softmax(logits / self.temperature, 0), 1))
+        elif moves_left is not None and q > WINNING_SCORE and self.moves_left_margin > 0:
+            # Candidates: log p >= log p_top + log(margin); the fastest predicted mate among them.
+            candidates = logits >= logits.max() + math.log(self.moves_left_margin)
+            plies = moves_left_plies(moves_left[0, indices]).masked_fill(~candidates, float("inf"))
+            i = int(plies.argmin())
         else:
             i = int(logits.argmax())
         return moves[i], score

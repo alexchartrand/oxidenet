@@ -55,6 +55,9 @@ class Batch(NamedTuple):
     """(N,) Elo of the opponent, 0 if unrated."""
     rule50: NDArray[np.uint8]
     """(N,) half-moves since the last capture or pawn move, capped at 255."""
+    mate_plies: NDArray[np.uint16]
+    """(N,) if the game ends in checkmate, plies left until mate counting the move played
+    (1 = this move mates); 0 if it doesn't end in checkmate."""
 
 
 def iter_batches(
@@ -254,6 +257,8 @@ class OxgDataset(_iterable_dataset_base()):  # type: ignore[misc]
                 "mover_elo": torch.from_numpy(b.mover_elo.astype(np.int16)),
                 "opponent_elo": torch.from_numpy(b.opponent_elo.astype(np.int16)),
                 "rule50": torch.from_numpy(b.rule50),
+                # uint16 too: at most 65535 plies, so int32 is exact.
+                "mate_plies": torch.from_numpy(b.mate_plies.astype(np.int32)),
             }
 
     # PositionSet holds the whole file in memory and isn't picklable; reopen it

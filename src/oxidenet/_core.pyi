@@ -113,9 +113,11 @@ class PositionSet:
         NDArray[np.uint16],
         NDArray[np.uint16],
         NDArray[np.uint8],
+        NDArray[np.uint16],
     ]:
         """(planes (N,NUM_PLANES,8,8) uint8, legal (N,POLICY_SIZE) bool mask, turn (N,) uint8 1=white, policy (N,) int64, value (N,) int8
-        for side to move, mover_elo (N,) uint16, opponent_elo (N,) uint16 (0 = unrated), rule50 (N,) uint8)."""
+        for side to move, mover_elo (N,) uint16, opponent_elo (N,) uint16 (0 = unrated), rule50 (N,) uint8,
+        mate_plies (N,) uint16: plies to mate counting the move played if the game ends in checkmate, else 0)."""
 
 class Tablebase:
     """Depth-to-mate tablebases for pawnless endgames up to 4 pieces (50-move rule ignored).

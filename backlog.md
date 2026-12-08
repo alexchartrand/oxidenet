@@ -82,8 +82,21 @@ See brain.md, "Endgames: learning to mate". Ordered by dependency.
   `--endgames output/endgames.oxg --endgame-fraction 0.07` (`OxgDataset(extra=...)`):
   the last 7% of every training batch, cycled through the file; validation stays on
   `--data`. Typically with `--init-from` a trained checkpoint.
-- [ ] **Moves-left / discounted value target** from `ply_count − ply` in games that
-  end in mate.
+- [x] **`mate_plies` label.** `PositionSet` flags games that end in checkmate at load
+  (replays decisive games, in parallel) and each sample gets `mate_plies` (plies to mate
+  counting the move played, 0 otherwise).
+- Dropped: a discounted value target (γ^(mate_plies − 1) on the win). In human games it
+  labels mated wins lower than resigned ones, and γ closer to 1 shrinks the shortest-mate
+  signal by as much as the inconsistency; the moves-left head replaces it.
+- [x] **Moves-left head** (`--moves-left-weight`, default 0.1, 0 = no head). Per move:
+  LoopNet reads it from each legal-move token, the MLP has a `POLICY_SIZE` linear
+  output. Trained on the move played in games that end in mate: Huber loss on
+  `log(1 + plies to mate after the move)`. In the UCI, when winning at temperature 0,
+  the fastest predicted mate among moves with policy ≥ 0.5 × the top move
+  (`MOVES_LEFT_MARGIN`). Runs from before it resume without the head; `--init-from`
+  adds a fresh one.
+- [ ] **Moves-left targets for every legal move** in endgame positions from the DTM
+  tablebases (today only the move played is trained, so the head has never seen bad moves).
 - [ ] **Mate test** (mate rate and excess length vs DTM, perfect defender) as an
   evaluation script, run on every checkpoint.
 - [ ] **Opt-in tablebase lookup in the UCI** (off by default).

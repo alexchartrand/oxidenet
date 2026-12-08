@@ -20,12 +20,14 @@ def make_batch(n: int = 6) -> dict[str, torch.Tensor]:
         "legal": legal,
         "policy": torch.randint(0, 10, (n,)),
         "value": torch.tensor([1, 0, -1] * (n // 3), dtype=torch.int8),
+        "mate_plies": torch.zeros(n, dtype=torch.int32),
     }
 
 
 def test_model_outputs_policy_and_value() -> None:
-    policy, value = MLP(hidden=32, depth=1)(torch.zeros(4, NUM_PLANES, 8, 8))
-    assert policy.shape == (4, POLICY_SIZE) and value.shape == (4, 3)
+    policy, value, moves_left = MLP(hidden=32, depth=1)(torch.zeros(4, NUM_PLANES, 8, 8))
+    assert policy.shape == (4, POLICY_SIZE) and value.shape == (4, 3) and moves_left is None
+    assert MLP(hidden=32, depth=1, moves_left=True)(torch.zeros(4, NUM_PLANES, 8, 8))[2].shape == (4, POLICY_SIZE)
 
 
 def test_expected_score() -> None:
@@ -39,6 +41,31 @@ def test_losses_combine_policy_and_value() -> None:
     assert losses.value_target.tolist() == [WIN, DRAW, LOSS, WIN, DRAW, LOSS]
     assert losses.total.item() == pytest.approx(losses.policy.item() + 0.25 * losses.value.item())
     assert torch.isinf(losses.policy_logits[:, 10:]).all()
+
+
+def test_moves_left_loss_targets_the_move_played_in_mated_games() -> None:
+    from oxidenet.training.trainer import moves_left_loss
+
+    policy = torch.tensor([2, 5, 7])
+    mate_plies = torch.tensor([3, 0, 1])  # plies to mate after the move: 2, (no mate), 0
+    outputs = torch.zeros(1, 3, POLICY_SIZE)
+    outputs[0, 0, 2] = math.log1p(2)
+    outputs[0, 1, 5] = 100.0  # not a mated game: ignored
+    assert moves_left_loss(outputs, policy, mate_plies).item() == pytest.approx(0.0)
+    outputs[0, 2, 7] = 0.5  # target log1p(0) = 0: Huber 0.5 * 0.5**2, averaged over the 2 mated positions
+    assert moves_left_loss(outputs, policy, mate_plies).item() == pytest.approx(0.125 / 2)
+    assert moves_left_loss(outputs, policy, torch.zeros(3, dtype=torch.long)).item() == 0.0
+
+
+def test_moves_left_weight_adds_to_the_total() -> None:
+    torch.manual_seed(0)
+    batch = make_batch()
+    batch["mate_plies"] = torch.tensor([5, 0, 4, 1, 0, 2], dtype=torch.int32)
+    losses = compute_losses(MLP(hidden=32, depth=1, moves_left=True), batch, torch.device("cpu"), moves_left_weight=0.3)
+    assert losses.moves_left.item() > 0
+    assert losses.total.item() == pytest.approx(
+        losses.policy.item() + losses.value.item() + 0.3 * losses.moves_left.item()
+    )
 
 
 def test_meter_summary() -> None:
@@ -139,3 +166,15 @@ def test_init_weights_loads_widens_and_keeps_new_layers(tmp_path: Path) -> None:
     x = torch.randn(2, 3)
     padded = torch.cat([x, torch.randn(2, 2)], dim=1)
     assert torch.allclose(new.out(new.embed(padded)), old.out(old.embed(x)))
+
+
+def test_history_written_before_a_new_column_is_rewritten(tmp_path: Path) -> None:
+    from oxidenet.training import History
+
+    path = tmp_path / "metrics.csv"
+    path.write_text("split,step,epoch,loss\ntrain,1,0.1,3.5\n")
+    history = History.load(path)
+    history.add("train", 2, 0.2, {"loss": 3.0, "moves_left_loss": 0.4})
+    rows = History.load(path).rows
+    assert [r["loss"] for r in rows] == [3.5, 3.0]
+    assert "moves_left_loss" not in rows[0] and rows[1]["moves_left_loss"] == 0.4

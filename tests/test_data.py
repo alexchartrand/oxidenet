@@ -48,7 +48,7 @@ def test_filters(oxg: Path) -> None:
 
 def test_get_batch_matches_replay(oxg: Path) -> None:
     ps = PositionSet(oxg, min_elo=1200)
-    planes, legal, turn, policy, value, mover_elo, opponent_elo, rule50 = ps.get_batch(
+    planes, legal, turn, policy, value, mover_elo, opponent_elo, rule50, mate_plies = ps.get_batch(
         np.array([3, 0], dtype=np.uint64)
     )
     assert legal.shape == (2, POLICY_SIZE) and legal.dtype == np.bool_
@@ -58,6 +58,7 @@ def test_get_batch_matches_replay(oxg: Path) -> None:
     assert value.tolist() == [1, -1]  # black won
     assert mover_elo.tolist() == opponent_elo.tolist() == [1500, 1500]
     assert rule50.tolist() == [0, 0]
+    assert mate_plies.tolist() == [1, 4]  # Qh4# mates; from the start, mate is 4 plies away
 
     g = Game()
     assert np.array_equal(planes[1], g.encode())
@@ -70,6 +71,12 @@ def test_get_batch_matches_replay(oxg: Path) -> None:
     assert policy[0] == 3 * 64 + 39  # Qd8-h4, mirrored to d1-h5
     assert policy[0] == g.legal_move_indices()[g.legal_moves().index("d8h4")]
     assert all(0 <= i < POLICY_SIZE for i in g.legal_move_indices())
+
+
+def test_mate_plies_zero_unless_game_ends_in_mate(oxg: Path) -> None:
+    ps = PositionSet(oxg)  # fool's mate (4 plies), then 1. d4 d5 drawn
+    *_, mate_plies = ps.get_batch(np.arange(len(ps), dtype=np.uint64))
+    assert mate_plies.tolist() == [4, 3, 2, 1, 0, 0]
 
 
 def test_get_batch_out_of_range(oxg: Path) -> None:

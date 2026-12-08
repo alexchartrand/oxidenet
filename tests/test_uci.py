@@ -1,4 +1,5 @@
 import io
+import math
 from pathlib import Path
 
 import pytest
@@ -100,17 +101,35 @@ def test_centipawns() -> None:
 
 
 class FixedNet(torch.nn.Module):
-    """A network that always prefers `move` (in the position it is given) and has a fixed value."""
+    """A network that always prefers `move` (in the position it is given) and has a fixed value.
+    With `moves_left` {move: predicted plies to mate}, it has a moves-left head (other moves: 50)
+    and the policy logits of `logits` {move: logit} (others 0) instead."""
 
-    def __init__(self, game: Game, move: str, outcome: int) -> None:
+    def __init__(
+        self,
+        game: Game,
+        move: str,
+        outcome: int,
+        moves_left: dict[str, float] | None = None,
+        logits: dict[str, float] | None = None,
+    ) -> None:
         super().__init__()
+        index = dict(zip(game.legal_moves(), game.legal_move_indices()))
         self.policy = torch.zeros(1, POLICY_SIZE)
-        self.policy[0, game.legal_move_indices()[game.legal_moves().index(move)]] = 10.0
+        for m, logit in (logits or {move: 10.0}).items():
+            self.policy[0, index[m]] = logit
         self.value = torch.zeros(1, 3)
         self.value[0, outcome] = 10.0
+        self.moves_left = None
+        if moves_left is not None:
+            self.moves_left = torch.full((1, POLICY_SIZE), math.log1p(50.0))
+            for m, plies in moves_left.items():
+                self.moves_left[0, index[m]] = math.log1p(plies)
 
-    def forward(self, x: torch.Tensor, legal: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-        return self.policy, self.value
+    def forward(
+        self, x: torch.Tensor, legal: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        return self.policy, self.value, self.moves_left
 
 
 # KRRK: white shuffled a rook a2-a3-a2 while black's king went g8-h8-g8, so a2a3 now repeats.
@@ -138,3 +157,22 @@ def test_repeats_when_every_move_does() -> None:
     engine.model = FixedNet(engine.game, "a2a3", WIN)
     engine.check_moves = lambda ms: (None, [False] * len(ms), [True] * len(ms))  # type: ignore[method-assign]
     assert engine.think()[0] == "a2a3"
+
+
+@pytest.mark.parametrize(
+    "outcome, logit_b1b8, expected",
+    [
+        (WIN, 0.0, "b1b8"),  # winning, near-tie: the predicted mate in one ply wins
+        (WIN, -5.0, "a2a7"),  # winning, but b1b8 is far below the top move: the policy decides
+        (LOSS, 0.0, "a2a7"),  # not winning: the policy decides
+    ],
+)
+def test_moves_left_breaks_near_ties_when_winning(outcome: int, logit_b1b8: float, expected: str) -> None:
+    engine = Engine(torch.nn.Identity())
+    engine.set_position("6k1/8/8/8/8/8/R7/1R4K1 w - - 0 1", [])
+    # a2a7 is the policy's top move; b1b8 mates, but take the mate-in-one rule out of the picture.
+    engine.check_moves = lambda ms: (None, [False] * len(ms), [False] * len(ms))  # type: ignore[method-assign]
+    engine.model = FixedNet(
+        engine.game, "a2a7", outcome, moves_left={"a2a7": 6, "b1b8": 0}, logits={"a2a7": 0.3, "b1b8": logit_b1b8}
+    )
+    assert engine.think()[0] == expected
