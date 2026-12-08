@@ -83,7 +83,7 @@ const TRIANGLE_INDEX: [u8; 64] = {
 
 /// Applies symmetry `t` to `sq`: bit 0 mirrors files, bit 1 mirrors ranks,
 /// bit 2 then swaps file and rank (reflection in the a1–h8 diagonal).
-const fn transform(t: u8, sq: u8) -> u8 {
+pub(crate) const fn transform(t: u8, sq: u8) -> u8 {
     let mut file = sq & 7;
     let mut rank = sq >> 3;
     if t & 1 != 0 {
@@ -407,7 +407,8 @@ pub enum Dtm {
 }
 
 impl Dtm {
-    fn from_byte(v: u8) -> Option<Self> {
+    /// Decodes a table byte (see the module docs); `None` for an invalid slot.
+    pub fn from_byte(v: u8) -> Option<Self> {
         match v {
             DRAW => Some(Dtm::Draw),
             INVALID => None,
@@ -441,6 +442,28 @@ impl Table {
     /// Raw bytes for `stm` (see the module docs for the encoding).
     pub fn values(&self, stm: Color) -> &[u8] {
         &self.values[stm.index()]
+    }
+
+    /// Number of slots per side to move (valid or not).
+    pub fn slots(&self) -> usize {
+        self.material.table_size()
+    }
+
+    /// The position in slot `index` with `stm` to move and its DTM, or `None`
+    /// for an invalid slot. White is the stronger side and its king is in
+    /// the a1–d1–d4 triangle; no castling rights, no en passant square.
+    ///
+    /// # Panics
+    /// If `index >= self.slots()`.
+    pub fn position(&self, stm: Color, index: usize) -> Option<(Game, Dtm)> {
+        let dtm = Dtm::from_byte(self.values[stm.index()][index])?;
+        let (slots, n) = self.material.slots();
+        let sqs = decode(index, n);
+        let mut board = Board::empty();
+        for (&(color, kind), &sq) in slots[..n].iter().zip(&sqs) {
+            board.put(Piece { color, kind }, Square::new(sq).expect("decoded square"));
+        }
+        Some((Game::from_parts(board, state_for(stm)), dtm))
     }
 
     /// Longest win, in plies, for the side to move `stm` (0 if none).

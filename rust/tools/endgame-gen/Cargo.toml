@@ -1,0 +1,9 @@
+[package]
+name = "endgame-gen"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Writes OxideNET endgame training games (tablebase-perfect mates) to an .oxg file"
+
+[dependencies]
+oxidenet = { package = "oxidenet-core", path = "../.." }

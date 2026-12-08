@@ -1,7 +1,7 @@
 [workspace]
 # The core (this package) plus offline tools. Tools are separate crates so
 # their dependencies (e.g. the GPL SCID reader) never link into `_core`.
-members = [".", "tools/scid-convert", "tools/dtm-build"]
+members = [".", "tools/scid-convert", "tools/dtm-build", "tools/endgame-gen"]
 
 [package]
 name = "oxidenet-core"
