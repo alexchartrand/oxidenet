@@ -118,6 +118,13 @@ class LoopNet(nn.Module):
         self.register_buffer("under_grid", frm[NUM_MOVE_SLOTS:] * 64 + to[NUM_MOVE_SLOTS:], persistent=False)
         self.register_buffer("under_offset", (under // 9) * 3 + under % 3, persistent=False)
 
+    def squares(self, x: torch.Tensor) -> torch.Tensor:
+        """(N, 64, dim) square tokens from the planes x (N, NUM_PLANES, 8, 8), before any legal-move input."""
+        h = self.embed(x.flatten(2).transpose(1, 2)) + self.pos
+        for layer in self.encoder:
+            h = layer(h)
+        return self.enc_norm(h)
+
     def prior(self, h: torch.Tensor) -> torch.Tensor:
         """(N, POLICY_SIZE) bilinear logits from the square tokens h (N, 64, dim)."""
         grid = (self.query(h) @ self.key(h).transpose(1, 2)).flatten(1) / math.sqrt(self.dim)
@@ -146,10 +153,7 @@ class LoopNet(nn.Module):
         else:
             steps = self.iterations if iterations is None else iterations
 
-        h = self.embed(x.flatten(2).transpose(1, 2)) + self.pos
-        for layer in self.encoder:
-            h = layer(h)
-        h = self.enc_norm(h)
+        h = self.squares(x)
 
         # The move tokens are padded to the largest move count of each chunk. Sorting the batch by
         # move count first makes the chunks' counts similar, so far fewer padding tokens go through

@@ -34,6 +34,12 @@ Val numbers are from `best.pt` (lowest validation loss), on at most 200 validati
   `uv run python -m oxidenet.puzzles runs/<model>/<run>/best.pt --out runs/<model>/<run>/puzzles.csv`
   prints accuracy by puzzle rating (`--iterations N` for LoopNet). Starts from the FEN, not
   the PGN, so the network doesn't see the game's earlier positions.
+- **Legality**: does the network know the rules without the legal-move mask? The policy is read
+  over every move slot (unmasked) on random positions: top-1 legal; top-5 all legal and the
+  legal share of the top 5, over positions with at least 5 legal moves. MLP: the policy head.
+  LoopNet: its bilinear prior (iteration 0, from the squares alone), since its final policy only
+  scores the legal moves it is given. OTB positions come from the run's held-out games.
+  `uv run python -m oxidenet.legality runs/<model>/<run>/best.pt --data output/sample.oxg --positions 5000`
 
 ## Models
 
@@ -62,6 +68,9 @@ Val numbers are from `best.pt` (lowest validation loss), on at most 200 validati
 
     0 → 1 changes 152 puzzles (86 gained, 66 lost); 1 → 2 changes 1; 2, 4 and 8 give
     identical results.
+  - Legality (prior, unmasked, 5000 positions; OTB from `sample.oxg` held-out games):
+    OTB top-1 legal 25.3%, top-5 all legal 0.0%, top-5 legal share 9.8%; endgames
+    (`endgames.oxg`, not trained on) 24.5% / 0.2% / 13.2%.
 - **Learned**:
   - The looped block does almost nothing: one iteration adds 0.2 points over the prior alone,
     and further iterations converge to the same moves, even 8, beyond the trained maximum.
@@ -90,6 +99,9 @@ Val numbers are from `best.pt` (lowest validation loss), on at most 200 validati
   - Elo: TBD.
   - Puzzles: 41.3% of DeepMind's 10k (`best.pt`). By rating: <1000 75.2%, 1000-1499 50%,
     1500-1999 24%, 2000-2499 8.6%, 2500+ 2.5%. Per puzzle: `puzzles.csv` in the run.
+  - Legality (policy, unmasked, 5000 positions; OTB from `sample.oxg` held-out games):
+    OTB top-1 legal 0.0%, top-5 all legal 0.0%, top-5 legal share 0.3%; endgames
+    (`endgames.oxg`, not trained on) 0.0% / 0.0% / 0.0%.
 - **Learned**:
   - Val loss kept falling until the end, flattening only as the LR decayed: no
     overfitting in 2 epochs (train 2.105, val 2.114).
@@ -97,12 +109,6 @@ Val numbers are from `best.pt` (lowest validation loss), on at most 200 validati
     after epoch 2. The second epoch added ~3 points.
   - Value head plateaued near 0.91 loss / 54% accuracy.
   - Can't finish won games: no mate, often a threefold repetition (see "Lessons across runs").
-
-## Other matches
-
-- `runs/match_1320.pgn` (2026-12-06, 107 games vs Stockfish 1320): +29 =16 −62. Played
-  while the MLP run above was still training, so from an earlier checkpoint
-  (`runs/best.pt` at the time). Not attributed to any run above.
 
 ## Lessons across runs
 
@@ -120,5 +126,12 @@ Val numbers are from `best.pt` (lowest validation loss), on at most 200 validati
 - The architecture matters more than training longer: LoopNet after 0.9 epoch beats the
   MLP after 2 epochs by ~11 points of top-1.
 - Neither run overfit. The limit is model size and data, not regularization.
+- **Neither model has learned the rules.** Without the legal-move mask, the MLP's top move is
+  never legal and LoopNet's prior's only 25% of the time. Illegal logits are masked before the
+  loss, so they get no gradient: training only ranks legal moves against each other. The MLP's
+  top unmasked slots are mostly moves no piece can make (93% fail queen/knight geometry, e.g.
+  a7→g6 for the side to move), left at their initial values while legal logits move. LoopNet's
+  prior does better (60% of its top slots are geometrically possible) because it is built from
+  square pairs. An auxiliary loss pushing illegal logits down would be needed to teach legality.
 - The value head learns little from game results alone; better value targets (search,
   brain.md Phase 2) are likely needed.
