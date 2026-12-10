@@ -17,16 +17,20 @@ fi
 echo quit | "$OPT/stockfish/stockfish/stockfish-linux-x86-64-universal" | head -1
 
 step "cutechess-cli 1.5.1"
-if [[ ! -x "$OPT/cutechess/squashfs-root/usr/bin/cutechess-cli" ]]; then
+# Built from source: the release AppImage bundles libraries that need glibc >= 2.38, which
+# Ubuntu 22.04 (glibc 2.35) doesn't have.
+if [[ ! -x "$OPT/cutechess/cutechess-cli" ]]; then
+    sudo_() { if [[ $EUID -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
+    sudo_ env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+        cmake qt6-base-dev libqt6svg6-dev libqt6core5compat6-dev libgl-dev
     mkdir -p "$OPT/cutechess"
     cd "$OPT/cutechess"
-    curl -fL -o Cute_Chess-1.5.1-x86_64.AppImage \
-        https://github.com/cutechess/cutechess/releases/download/v1.5.1/Cute_Chess-1.5.1-x86_64.AppImage
-    chmod +x Cute_Chess-1.5.1-x86_64.AppImage
-    # Extract instead of mounting: no FUSE needed.
-    ./Cute_Chess-1.5.1-x86_64.AppImage --appimage-extract >/dev/null
+    curl -fsSL https://github.com/cutechess/cutechess/archive/refs/tags/v1.5.1.tar.gz | tar xz
+    cmake -S cutechess-1.5.1 -B build -DWITH_TESTS=OFF -DCMAKE_BUILD_TYPE=Release
+    cmake --build build --target cli -j 4
+    cp build/cutechess-cli .
 fi
-"$OPT/cutechess/squashfs-root/usr/bin/cutechess-cli" --version | head -1
+"$OPT/cutechess/cutechess-cli" --version | head -1
 
 step "BayesElo"
 if [[ ! -x "$OPT/bayeselo/bayeselo" ]]; then
