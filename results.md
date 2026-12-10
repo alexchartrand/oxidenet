@@ -11,8 +11,9 @@ and `seed`**: those define the validation games. Elo and puzzle scores compare a
 
 | Run | Model | Params | Data | Trained | Val loss | Policy loss | Top-1 | Top-5 | Value acc | Elo | Puzzles |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| [loopnet/20261207-201934](#loopnet-20261207-201934) | LoopNet d512, 12+2 layers | 31.1M | OTB, Elo ≥ 2100 | 0.9 epoch, 600k × 512 | 1.626 | 1.193 | 58.2% | 94.4% | 56.8% | TBD | 70.8% |
-| [mlp/20261206-195510](#mlp-20261206-195510) | MLP 2048 × 3 | 19.6M | OTB, Elo ≥ 1800 | 2 epochs, 1.12M × 1024 | 2.114 | 1.660 | 46.6% | 85.5% | 54.2% | TBD | 41.3% |
+| [loopnet/20261208-204016](#loopnet-20261208-204016) | LoopNet d512, 12+2 layers, moves-left head | 31.1M | OTB, Elo ≥ 2100, + 7% endgames | fine-tune of 20261207-201934, 1 epoch, 725k × 512 | 1.600 | 1.165 | 59.0% | 94.8% | 57.0% | 2263 ± 22 | 72.9% |
+| [loopnet/20261207-201934](#loopnet-20261207-201934) | LoopNet d512, 12+2 layers | 31.1M | OTB, Elo ≥ 2100 | 0.9 epoch, 600k × 512 | 1.626 | 1.193 | 58.2% | 94.4% | 56.8% | 2144 ± 23 | 70.8% |
+| [mlp/20261206-195510](#mlp-20261206-195510) | MLP 2048 × 3 | 19.6M | OTB, Elo ≥ 1800 | 2 epochs, 1.12M × 1024 | 2.114 | 1.660 | 46.6% | 85.5% | 54.2% | 1272 ± 30 | 41.3% |
 
 Val numbers are from `best.pt` (lowest validation loss), on at most 200 validation batches.
 
@@ -32,7 +33,7 @@ Val numbers are from `best.pt` (lowest validation loss), on at most 200 validati
   solution, or the first move that differs mates. The engine plays the UCI move choice
   (mate-in-one, stalemate and repetition filters included).
   `uv run python -m oxidenet.puzzles runs/<model>/<run>/best.pt --out runs/<model>/<run>/puzzles.csv`
-  prints accuracy by puzzle rating (`--iterations N` for LoopNet). Starts from the FEN, not
+  prints accuracy by puzzle rating (LoopNet: 1 iteration by default, `--iterations N` for others). Starts from the FEN, not
   the PGN, so the network doesn't see the game's earlier positions.
 - **Legality**: does the network know the rules without the legal-move mask? The policy is read
   over every move slot (unmasked) on random positions: top-1 legal; top-5 all legal and the
@@ -42,6 +43,69 @@ Val numbers are from `best.pt` (lowest validation loss), on at most 200 validati
   `uv run python -m oxidenet.legality runs/<model>/<run>/best.pt --data output/sample.oxg --positions 5000`
 
 ## Models
+
+### loopnet-20261208-204016
+
+`runs/loopnet/20261208-204016`, config: `runs/loopnet/20261208-204016/config.yaml`
+(`configs/loopnet-step2.yaml` with `--lr 1e-4`).
+
+- **Model**: the same LoopNet as loopnet-20261207-201934 (dim 512, 8 heads, 12 square layers,
+  2-layer looped block, 1..4 iterations per batch), plus a moves-left head (plies to mate per
+  legal move). Started from that run's `best.pt` (`--init-from`); the moves-left head is new.
+- **Data**: OTB database, both players ≥ 2100, 2% of games held out (the same validation games
+  as the previous run). 7% of every training batch comes from `endgames.oxg`
+  (tablebase-perfect mating games); validation is OTB only.
+- **Training**: 1 more epoch, batch 512, AdamW peak LR 1e-4 (500 warmup steps, cosine to 0),
+  moves-left weight 0.1, AMP + `torch.compile`, GPU VM, 28.9 h (725k steps). `best.pt` is step
+  720k, `last.pt` the end of the epoch (val loss the same to 4 decimals).
+- **Results**:
+  - Val: loss 1.600, policy 1.165, value 0.863, top-1 59.0%, top-5 94.8%, value acc 57.0%,
+    moves-left 0.037. The loss includes 0.1 × moves-left (0.004), so it is 1.596 against the
+    previous run's 1.626 on the same terms.
+  - Elo: **2263** (+22 / −22) against Stockfish 19 at `UCI_Elo` 2300: 200 games, +77 =27 −96
+    (45%); White +38 =15 −47, Black +39 =12 −49. A second 200-game match at `UCI_Elo` 2100
+    gives **2208** (+23 / −22): +117 =20 −63 (64%); White +60 =10 −30, Black +57 =10 −33.
+    20-game pilot at 2000: +8 =4 −8, BayesElo 1998 (± 63); the pilot at 1800 broke after two
+    unfinished games (cutechess-cli AppImage, since rebuilt from source in `setup_eval.sh`).
+    `--iterations 1`, 1 CPU thread on the GPU VM. Games and ratings:
+    `match_sf2300/2100/2000.pgn/.txt` in the run.
+    - The two 200-game matches disagree by 55 (about 2 standard errors): Stockfish's
+      `UCI_Elo` levels aren't spaced exactly. 2263 is the headline number, being nearer 50%.
+      Either way it is stronger than the previous run: at nearly the same level (2100 vs
+      2050) it scores 64% vs 62% and rates 2208 vs 2144.
+    - All wins end in mate (117 at 2100, 77 at 2300). Draws: 15 + 19 threefold repetitions,
+      5 + 8 insufficient material. After a lasting lead (≥ +3 material for 8+ plies): 9 of
+      the 20 draws at 2100 (2 after ≥ +5) and 7 of 27 at 2300 (3), as in the previous run.
+    - Losses: 4 of 63 at 2100 and 7 of 96 at 2300 came after a lasting ≥ +3 lead (0 and 2
+      after ≥ +5).
+    - Mates no faster: from the start of a lasting ≥ +5 lead to mate takes a median of 24
+      plies at 2100 and 27 at 2300, against 25 in the previous run's match.
+    - 0.07 s per move (max 0.10 s), Stockfish 0.27 s. Median game 18 s, 105-107 plies.
+  - Puzzles: **72.9%** of DeepMind's 10k (`best.pt`, 1 iteration). By rating: <1000 94.9%,
+    1000-1499 84.3%, 1500-1999 65.7%, 2000-2499 39.7%, 2500+ 13.7%. Per puzzle:
+    `puzzles.csv`, report `puzzles.md` in the run. Against the previous run at 1 iteration
+    (70.8%): 464 puzzles gained, 248 lost, better in every rating bucket (+1.4 to +2.8 points).
+  - Legality (prior, unmasked, 5000 positions): OTB held-out top-1 legal 30.3%, top-5 all
+    legal 0.0%, top-5 legal share 11.8%; endgames 36.3% / 0.3% / 18.7%. Endgames are no longer
+    a held-out test: this run trained on `endgames.oxg`.
+- **Learned**:
+  - The extra epoch helps everywhere: val loss −0.03, top-1 +0.8, puzzles +2.1 points, roughly
+    +60 to +120 Elo. Still improving slowly at the end (val loss −0.003 over the last 120k
+    steps, as the LR reached 0); train ≈ val, no overfitting.
+  - Restarting the LR costs first: val loss rose from 1.626 to 1.656 after 40k steps (the LR
+    back up to 1e-4, the endgames and the new head) and only got back to the start at ~360k
+    steps, half the epoch. A lower peak LR or a shorter warm restart might reach the same
+    point sooner.
+  - The endgames and the moves-left head don't show in the games: just as many draws after
+    a lasting material lead, and no faster mates. Of the 16 such draws, 9 end with ≤ 5 pieces
+    on the board, the kind of position the endgame games cover, and 4 end by insufficient
+    material after the lead was given back; 6 are repetitions with 9+ pieces. 7% of batches
+    over one epoch doesn't carry over to play, or the endgames (pawnless, ≤ 4 pieces) are
+    too far from the endings it reaches. The moves-left head only acts once the value head
+    sees a win.
+  - The prior knows the rules a little better (top-1 legal 25% → 30% on OTB), with no loss
+    aimed at it: more training sharpens its move geometry.
+  - Value head barely moves again (57.0% vs 56.8%).
 
 ### loopnet-20261207-201934
 
@@ -56,7 +120,17 @@ Val numbers are from `best.pt` (lowest validation loss), on at most 200 validati
   ~24 h. `best.pt` is step 600k.
 - **Results**:
   - Val: loss 1.626, policy 1.193, value 0.867, top-1 58.2%, top-5 94.4%, value acc 56.8%.
-  - Elo: TBD.
+  - Elo: **2144** (+23 / −22) against Stockfish 19 at `UCI_Elo` 2050: 200 games, +112 =24 −64
+    (62%), alike with White (+57 =11 −32) and Black (+55 =13 −32). `--iterations 1`,
+    1 CPU thread, on the GPU VM while another run trained. 20-game pilot at 1800: +16 =2 −2,
+    BayesElo 2054 (+87 / −68). Games and ratings: `match_sf2050.pgn/.txt`,
+    `match_sf1800.pgn/.txt` in the run.
+    - All 112 wins end in mate. Draws: 17 threefold repetitions, 6 insufficient material,
+      1 stalemate (Stockfish's rook sacrifice left OxideNET one legal move, the capture).
+      9 of the 24 draws came after OxideNET held ≥ +3 material for 8+ plies (3 after ≥ +5).
+    - The losses are real: only 2 of 64 come after OxideNET held ≥ +5 material for 8+ plies.
+    - OxideNET spends 0.07 s per move (one forward pass, max 0.10 s) and Stockfish 0.26 s, so
+      the 10+0.1 clock never matters to OxideNET. Games last 19 s and 107 plies (median).
   - Puzzles: 70.8% of DeepMind's 10k (`best.pt`, 4 iterations). By rating: <1000 93.5%,
     1000-1499 82%, 1500-1999 63%, 2000-2499 37%, 2500+ 11%. Per puzzle: `puzzles.csv` in the run.
   - Puzzles by loop iterations (`--iterations`, `puzzles_it<N>.md/.csv` in the run):
@@ -84,7 +158,12 @@ Val numbers are from `best.pt` (lowest validation loss), on at most 200 validati
   - Value head barely moves (val loss 0.94 → 0.87, accuracy 52% → 57%): game results are
     a noisy target, shared by every position of a game.
   - ~4× slower per sample than the MLP (600k × 512 in 24 h vs 1.12M × 1024 in 5.6 h).
-  - Can't finish won games: no mate, often a threefold repetition (see "Lessons across runs").
+  - Plays at about 2140 on Stockfish's `UCI_Elo` scale with no search, one network call per
+    move.
+  - With the UCI's mate-in-one, stalemate and repetition filters it does finish won games:
+    every win in the Elo match is a mate. Some won positions still end drawn (9 of 24 draws
+    after a lasting ≥ +3 lead), mostly by repetition: the filters don't make the policy
+    prefer progress (see "Lessons across runs").
 
 ### mlp-20261206-195510
 
@@ -96,7 +175,17 @@ Val numbers are from `best.pt` (lowest validation loss), on at most 200 validati
   AMP, GPU VM, 5.6 h. `best.pt` is the last step.
 - **Results**:
   - Val: loss 2.114, policy 1.660, value 0.908, top-1 46.6%, top-5 85.5%, value acc 54.2%.
-  - Elo: TBD.
+  - Elo: **1272** (+28 / −32) against Stockfish 19 at `UCI_Elo` 1600: 200 games, +27 =6 −167
+    (15%); White +17 =3 −80, Black +10 =3 −87. 1 CPU thread, on the GPU VM while another run
+    trained. 20-game pilot at 1800: +4 =1 −15, BayesElo 1601 (+67 / −81). Games and ratings:
+    `match_sf1600.pgn/.txt`, `match_sf1800.pgn/.txt` in the run.
+    - Less precise than the LoopNet number: 15% is far from the 50% where BayesElo is most
+      precise, and the pilot disagrees by ~330 (only 4 wins in 20 games). Stockfish can't go
+      lower than `UCI_Elo` 1320; a 200-game match there would land closer to 50%.
+    - All 27 wins end in mate. Draws: 3 insufficient material, 2 threefold repetitions,
+      1 fifty-move rule. 12 of the 167 losses came after it held ≥ +3 material for 8+ plies
+      (3 after ≥ +5).
+    - 0.005 s per move (Stockfish 0.28 s). Median game 95 plies.
   - Puzzles: 41.3% of DeepMind's 10k (`best.pt`). By rating: <1000 75.2%, 1000-1499 50%,
     1500-1999 24%, 2000-2499 8.6%, 2500+ 2.5%. Per puzzle: `puzzles.csv` in the run.
   - Legality (policy, unmasked, 5000 positions; OTB from `sample.oxg` held-out games):
@@ -108,7 +197,9 @@ Val numbers are from `best.pt` (lowest validation loss), on at most 200 validati
   - Most of the gain came early: top-1 38.5% after 50k steps, 43.4% after epoch 1, 46.6%
     after epoch 2. The second epoch added ~3 points.
   - Value head plateaued near 0.91 loss / 54% accuracy.
-  - Can't finish won games: no mate, often a threefold repetition (see "Lessons across runs").
+  - Plays at about 1270 on Stockfish's `UCI_Elo` scale, ~870 below LoopNet.
+  - With the UCI filters it mates in every win; it mostly loses on blunders rather than
+    failing to convert.
 
 ## Lessons across runs
 
@@ -121,11 +212,18 @@ Val numbers are from `best.pt` (lowest validation loss), on at most 200 validati
 
   Response (see brain.md, "Endgames: learning to mate"): a repetition filter in the UCI,
   tablebase-perfect mating games mixed into training (`endgame-gen`), and a moves-left head
-  to pick the fastest mate. Neither run above has these.
+  to pick the fastest mate. With the UCI filters every Elo-match win of every model is a mate,
+  but LoopNet still draws about a third of its draws (9 of 24, 9 of 20, 7 of 27) from a lasting
+  ≥ +3 lead. loopnet-20261208-204016, the first run with endgames and the moves-left head,
+  changes neither that share nor how fast it mates.
 
 - The architecture matters more than training longer: LoopNet after 0.9 epoch beats the
-  MLP after 2 epochs by ~11 points of top-1.
-- Neither run overfit. The limit is model size and data, not regularization.
+  MLP after 2 epochs by ~11 points of top-1, 29 points of puzzles and ~870 Elo (2144 vs
+  1272, against different Stockfish levels, so the gap is approximate).
+- Fine-tuning a trained LoopNet for another epoch (with endgames and the moves-left head) adds
+  ~2 puzzle points and ~60-120 Elo, but half of the epoch is spent recovering from the LR
+  restart.
+- No run has overfit so far. The limit is model size and data, not regularization.
 - **Neither model has learned the rules.** Without the legal-move mask, the MLP's top move is
   never legal and LoopNet's prior's only 25% of the time. Illegal logits are masked before the
   loss, so they get no gradient: training only ranks legal moves against each other. The MLP's
