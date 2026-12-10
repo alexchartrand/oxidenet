@@ -1,6 +1,6 @@
 """Search-free policy / value network: a transformer over the 64 squares, a bilinear 64x64 policy
 prior, then a weight-tied block that refines the legal moves for T iterations (see brain.md,
-"Phase 2: a search-free engine").
+"Phase 2: a learned engine").
 
     board planes ── square transformer ──┬─ bilinear prior: logit(from->to) = q_from . k_to
                                          └─ legal-move tokens (from, to, promotion)

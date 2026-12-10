@@ -108,3 +108,60 @@ See brain.md, "Endgames: learning to mate". Ordered by dependency.
   the pair as an unordered set (64·63/2 = 2016 slots instead of 4096) so each
   position is stored once. About half of those tables is wasted today; worth doing
   with 5 pieces or if the saved files get large.
+
+## ThinkNet and self-play
+
+See brain.md, "ThinkNet: thinking on the board". Ordered by dependency; steps 1–3 run
+locally with a tiny model, the rest on GPU.ai.
+
+### Step 1: endgame sandbox (local, tiny model)
+
+- [ ] **Batched self-play actor.** Play many games at once from tablebase start
+  positions (KRK, KQK, KRRK), one network call per ply for the whole batch, temperature
+  sampling, terminal detection (mate, stalemate, repetition, 50-move rule). Move
+  generation in Rust; a Python loop over the Rust `Game` is fine at this size.
+- [ ] **Replay buffer** of (position, legal mask, policy target, value target) from the
+  last N generations, in memory (small: endgame positions only).
+- [ ] **TD value targets** with the board flip (target −V(s′), exact −1 / 0 at
+  terminals) and a discount γ. Compare 1-ply, n-step and TD(λ) targets.
+- [ ] **1-ply policy-improvement target:** π_target ∝ softmax(−V(child)/τ) over every
+  legal move, cross-entropy on the policy.
+- [ ] **Training loop:** alternate generate → train, checkpoint per generation.
+- [ ] **Tablebase evaluation per generation:** value vs exact DTM (sign accuracy, and
+  correlation with γ^DTM), mate rate and excess length against a perfect defender
+  (shares code with the "Mate test" item above).
+- [ ] **Experiment:** policy gradient (actor-critic) vs the 1-ply target, from the same
+  start; record in results.md.
+
+### Step 2: ThinkNet v1 (sandbox first)
+
+- [ ] **Model** (`oxidenet.models.thinknet`): encoder (LoopNet's square transformer),
+  K root lines of depth D following the policy, memory tokens (pooled encoding, value,
+  terminal flag, ply and line embeddings), reader transformer → final policy and
+  value. Lines advance in parallel, one batched encoder call per ply.
+- [ ] **Self-amplification targets:** final policy against a bigger budget (2K, 2D)
+  and/or the 1-ply lookahead; prior distilled from the final policy.
+- [ ] **Option to encode rollout positions under `no_grad`** (memory saving).
+- [ ] **Ablation:** shuffled / zeroed memory must hurt. Mate-in-n solved vs D.
+
+### Step 3: warm start on full games
+
+- [ ] **Load the LoopNet encoder** (`--init-from` a LoopNet checkpoint, the reader new).
+- [ ] **Puzzle training set:** Lichess puzzles disjoint from DeepMind's 10k evaluation
+  puzzles, forced-line targets.
+- [ ] **UCI and puzzle eval with `--lines K --depth D`**; puzzle accuracy vs K and D.
+
+### Step 4: full self-play on GPU.ai
+
+- [ ] **Self-play actors in Rust** with batched inference (~1000 games in parallel),
+  start positions from random human-DB positions, temperature and noise.
+- [ ] **Learner + replay buffer** of the last generations, a small anchor share of
+  supervised data.
+- [ ] **Gated promotion:** a new network replaces the current one only if it wins a
+  match (SPRT).
+
+### Later
+
+- [ ] **Branch on opponent replies** (network-chosen), not just the top-1 reply.
+- [ ] **Learned expansion and halting:** the reader picks which line to extend next and
+  when to stop, trained with RL (reward: improvement of the final decision).

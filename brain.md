@@ -148,15 +148,24 @@ Original proposal:
 
 ### Phase 2: strongest
 
-See "Phase 2: a search-free engine" below. Decided 2026-12-07: no search at play
-time; search and engines are allowed only to make training targets.
+See "Phase 2: a learned engine" below. Decided 2026-12-07: no search at play time;
+search and engines are allowed only to make training targets. Updated 2026-12-10:
+the engine may play moves ahead on the board at play time, as long as every decision
+in that lookahead is learned (see "ThinkNet: thinking on the board").
 
-## Phase 2: a search-free engine
+## Phase 2: a learned engine
 
-**Rule:** at play time the engine is one network evaluation per move (or a few
-looped iterations of it). No search tree, no hand-written evaluation. Search,
-Stockfish and Leela's self-play data are allowed at training time to produce
+**Rule (updated 2026-12-10):** at play time the engine may look ahead by playing moves
+on the real board, but every part of the lookahead is learned: which lines to look
+at, how to judge a position and how to combine the lines. No search driven by
+human-built heuristics (no MCTS/PUCT formula, no alpha-beta, no hand-written
+evaluation). Exact rule checks are fine (legal moves, mate, stalemate, repetition).
+Search, Stockfish and Leela's self-play data are allowed at training time to produce
 better targets. Training runs on a GPU.ai instance sized to the model.
+
+Before 2026-12-10 the rule was one network evaluation per move (or a few looped
+iterations of it). LoopNet below was designed for that rule; ThinkNet replaces its
+looped block.
 
 ### Architecture: square transformer + looped move refinement
 
@@ -224,9 +233,10 @@ Use it for its **positions**, not its move labels.
 Self-play only improves a network if something during training plays better than
 the network. In AlphaZero that's MCTS: the search picks better moves than the raw
 policy, and the network learns to copy it. Without search, self-play with a policy
-gradient is slow and unstable for chess. Since play time is search-free, the
-network has to learn what the search would find so it doesn't need to search when
-it plays. That's also what the looped block is for.
+gradient is slow and unstable for chess. Under the old search-free rule, the
+network had to learn what the search would find so it doesn't need to search when
+it plays; that's what the looped block was for. ThinkNet's own lookahead plays the
+role of the search instead (see "ThinkNet: thinking on the board").
 
 From scratch it's also out of budget: AlphaZero used ~44M self-play games on
 thousands of TPUs. Start self-play from a network that is already strong.
@@ -272,7 +282,7 @@ thousands of TPUs. Start self-play from a network that is already strong.
 - **Tie the loop count T to search depth:** train iteration t against a search with
   more simulations as t grows, so "think longer" means "act like a bigger search".
 - **Hard positions:** keep the positions where the raw policy and the search
-  disagree most and oversample them. That's where a search-free engine loses games.
+  disagree most and oversample them. That's where a single-pass network loses games.
 - **Lichess puzzles as training data** with forced-line targets, kept disjoint from
   the puzzles used for evaluation.
 - **Per-move opponent-reply head (training only).** The loop never flips the board
@@ -291,6 +301,120 @@ thousands of TPUs. Start self-play from a network that is already strong.
     listed under "Later".
   - Mask the loss to moves that have a target. Check that it helps with an ablation
     (puzzle accuracy vs T, with and without the head).
+
+### ThinkNet: thinking on the board
+
+Brainstormed 2026-12-10. Replaces LoopNet's looped block, which did nothing (puzzle
+accuracy identical from 1 to 8 iterations, results.md): every iteration had the same
+target and the iteration-0 prior was trained to be the full answer, and re-reading the
+same position gave the loop no new information. ThinkNet's extra compute brings new
+information: positions further down real lines, and exact results when a line ends.
+
+Related work: I2A (Imagination-Augmented Agents, Weber et al. 2017) rolls out imagined
+lines and reads them with a learned network; MCTSnets (Guez et al. 2018) learns how to
+search instead of using MCTS's built-in formulas. Both use a learned model of the
+environment; here the lines use the real rules, so they are exact and a mate found in a
+line is a fact.
+
+#### Design v1
+
+```
+root position s0
+   │ encoder (LoopNet's square transformer, reused)
+   ├─ prior policy π0, value v0
+   │
+   ├─ pick K root moves (top-K of π0)
+   │     for each: play it, flip the board, then follow the policy for D plies
+   │     (a line stops early at mate / stalemate / repetition: exact result)
+   │
+   ├─ memory: one token per (line i, ply j)
+   │     = pooled encoding of the position + its value
+   │       + terminal flag (won / draw / lost) + ply embedding + line embedding
+   │
+   └─ reader (small transformer) over [root legal-move tokens + memory tokens],
+      line i's tokens tagged with root move i
+      → final policy, final value
+```
+
+- Cost: 1 + K·D encodings per move. K = 8, D = 8 is 65 encodings, run as 8
+  sequential steps of batch 8 (the lines advance in parallel). Easy on a GPU; about
+  1 s per move on CPU instead of 0.07 s.
+- Learned parts: which lines (the policy), how to judge a position (the value), how
+  to combine the lines (the reader). No minimax or PUCT formula; if the reader ends up
+  doing something minimax-like, it learned it.
+
+#### Self-play basics it relies on
+
+- **Value by bootstrapping (TD).** One network plays both sides on a flipped board,
+  so the target for V(s) is −V(s′), s′ the position after the move (learned
+  negamax). Terminal positions have exact targets: mated = −1, draw = 0. Correct values
+  spread backward from mate one ply per round of training.
+- **Discount γ** (e.g. 0.99): mate in n is worth γⁿ, so faster mates score higher and
+  a repetition in a won position (0) scores worse than winning. This targets the
+  "can't finish a won game" problem directly.
+- **Rollout length X.** Whole game: the game result as target (unbiased, very noisy;
+  the current value head's problem). k plies: n-step TD, discounted reward plus V at
+  ply k, usually the best balance. A mix: TD(λ), as TD-Gammon and Giraffe.
+- **Policy targets.** Two options. (a) Policy gradient / actor-critic, advantage
+  −V(s′) − V(s): purest, but noisy and unstable in chess. (b) Policy improvement by
+  lookahead: build a target from the values of the children, e.g.
+  π_target ∝ softmax(−V(child)/τ) over all legal moves (1 ply), and train the policy
+  with cross-entropy towards it. Stable. Start with (b); ThinkNet is the bigger
+  version of it.
+- **No backprop through the lines.** Playing a move is discrete and not
+  differentiable. Generated games and lines are data: actors play many games in
+  parallel and write (position, targets) into a replay buffer; the learner samples
+  from it like a supervised run.
+
+#### Training ThinkNet: self-amplification
+
+Expert iteration with the thinker as its own expert, no MCTS:
+
+- **Final policy target:** the thinker with a bigger budget (2K lines, depth 2D), or
+  the 1-ply exact lookahead over every legal move, or a mix.
+- **Prior target:** the final policy (the prior distills the thinker). A better prior
+  gives better lines, which give a better thinker: the improvement loop.
+- **Grounding**, so self-amplification doesn't drift into invented values: lines
+  that end in mate or a draw report exact results; the value is trained by TD from
+  game results and terminals; in endgames the DTM tablebase checks the answers.
+- **Gradients:** the reader and the memory tokens are trained end to end. To save
+  memory, encode the rollout positions under `no_grad` and train only the reader on
+  them; the encoder keeps learning from its own policy and value losses at the root.
+- **Exploration:** sample moves with a temperature and noise in self-play games, and
+  start games from random human-DB positions.
+- **Collapse:** a replay buffer of the last generations, some games against older
+  networks, a small anchor to supervised data, and a new network is promoted only if
+  it wins a match (SPRT).
+- **Cost:** ~100 sequential plies per game, so run ~1000 games in parallel as one
+  GPU batch, with move generation in Rust. The main engineering work.
+
+#### Checking that it thinks
+
+- **Ablation:** the same model with its memory shuffled or zeroed must get worse. If
+  not, the reader ignores the lines (the LoopNet trap).
+- **Puzzle accuracy vs K and D:** mate-in-n puzzles with n ≤ D/2 should go from failed
+  (prior) to solved (thinker). The key test, the one LoopNet failed.
+- **Endgames:** mate rate and excess length against the DTM optimum.
+
+#### Known weaknesses of v1, and what comes later
+
+- **Greedy opponent replies.** A line assumes the opponent's top-1 move; tactics often
+  fail on the second-best reply. Next: branch on opponent moves too, chosen by the
+  network.
+- **Fixed budget.** Later the reader chooses which line to extend next and when to
+  stop (learned halting, PonderNet-style): fully learned search, as in MCTSnets. Train
+  those choices with RL, the reward being how much the final decision improves.
+
+#### Path
+
+1. **Endgame sandbox, local, tiny model.** KRK, KQK, KRRK from zero by self-play
+   (TD value, 1-ply policy target, then the thinker), measured against the DTM
+   tablebase. Does depth D find mates the prior can't see?
+2. **Warm start on full games.** Reuse the LoopNet encoder (2260 Elo, so the lines make
+   sense from day 1) and train the reader on Lichess puzzles kept disjoint from the
+   evaluation set (puzzles reward looking ahead; human moves don't).
+3. **Full self-play loop** on GPU.ai: parallel games in Rust plus batched inference,
+   self-amplification targets, replay buffer, match-gated promotion.
 
 ### Endgames: learning to mate
 
@@ -396,6 +520,11 @@ VM enough CPU and RAM. Each extra loop iteration costs inference time.
    "Endgames: learning to mate").
 3. Puzzle evaluation and the T ablation.
 4. Expert iteration (stage C) with Gumbel search, starting from the step 2 network.
+
+Updated 2026-12-10: steps 1 and 3 are done (results.md); the T ablation showed the
+looped block does nothing. The next direction is ThinkNet (see "ThinkNet: thinking on
+the board", "Path"), with self-amplification as the stage C expert instead of
+Gumbel search. Stages A/B stay options for better starting weights.
 
 ## Source data: what the Lumbras OTB database contains
 
