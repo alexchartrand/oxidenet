@@ -264,6 +264,98 @@ Lessons:
 - Keep the 1-ply target (brain.md option (b)) for ThinkNet's policy; it is also free, since every
   child is already evaluated.
 
+## ThinkNet v1 in the endgame sandbox (step 2)
+
+think-ft-lookahead (2026-12-10, GPU.ai RTX 3080, ~17 s per generation): ThinkNet warm-started
+from ft-1ply gen 10 (its LoopNet becomes the prior, `--prior-iterations 1`; the reader is new),
+K = 4 lines of depth D = 4, 2 reader layers, 229k params. 20 generations of 256 games and 200 steps
+of 256, start positions at any DTM, moves sampled from the 1-ply lookahead, `max` value target,
+final policy trained on the 1-ply target (`--final-target 1ply`), prior distilled from the final
+policy, `--no-line-grad`. Mate test as in step 1 (50 positions per endgame); "thinker_nomem" is the
+same model with its memory tokens dropped.
+
+| Gen | Self-play mate | Policy mate | Lookahead mate | Thinker mate | Thinker, no memory |
+|---|---|---|---|---|---|
+| 1 | 56% | 35% | 87% | 34% | 35% |
+| 8 | 63% | 46% | 90% | 69% | 48% |
+| 12 | 68% | 55% | 96% | 94% | 65% |
+| 20 | 82% | 72% | 100% | 97% | 69% |
+
+Gen 20 per endgame (KRvK / KQvK / KRRvK): thinker 92% / 100% / 100%, no memory 38% / 86% / 82%,
+policy 38% / 82% / 96%. Value sign accuracy 1.00, correlation (win side) 0.66 to 0.84.
+
+Ablation on gen 20 (`uv run python -m oxidenet.sandbox.ablation`, K = 4). Mate in n is solved when
+the attacker mates a perfect defender within the DTM (2n - 1 plies); 30 positions per endgame and
+per n (90 per column, so differences under ~10 points are noise). Mate rate: any length up to 200
+plies, 50 positions per endgame.
+
+| | Mate in 1 | in 2 | in 3 | in 4 | in 5 | Mate rate | Excess plies |
+|---|---|---|---|---|---|---|---|
+| prior | 72% | 41% | 36% | 19% | 17% | 69% | +4.1 |
+| D = 1 | 84% | 67% | 48% | 46% | 31% | 93% | +4.9 |
+| D = 2 | 84% | 72% | 47% | 47% | 31% | 97% | +4.9 |
+| D = 4 (trained) | 86% | 76% | 47% | 50% | 30% | 99% | +6.0 |
+| D = 8 | 86% | 76% | 44% | 50% | 31% | 97% | +5.2 |
+| D = 4, memory dropped | 64% | 40% | 31% | 20% | 17% | 69% | +6.6 |
+| D = 4, memory shuffled | 64% | 32% | 23% | 13% | 10% | 53% | +13.3 |
+
+(Dropped memory is identical at every D, and so is D = 0.)
+
+Lessons:
+- **The reader uses the lines** (the check LoopNet failed). Dropping the memory takes the thinker
+  back to the prior's level (97% to 69%), and another position's lines are worse than none (53%):
+  the reader trusts what the lines report. The gap opens at gen 8 and stays.
+- **It is a 1-ply reader of the top-4 moves, not a deeper one.** D = 1 gives almost all of the gain;
+  D = 2, 4, 8 are within noise of it, even on mate in 3 to 5. Nothing rewards depth: the final
+  policy's target is the 1-ply lookahead.
+- **Top-K limits it.** Mate in 1 stays at ~86%: when the mating move isn't in the prior's top 4, no
+  line plays it. The 1-ply lookahead over every legal move is still the best player (100%).
+- **The prior distills the thinker:** policy mate 35% to 72%, KRvK 4% (ft-1ply) to 38%.
+- Next: the self-amplification target (`--final-target mix`: half 1-ply, half the thinker with
+  2K = 8 lines of 2D = 8 plies) so that depth pays, acting with the thinker.
+
+### Self-amplification target vs the 1-ply target (from the same checkpoint)
+
+Both continue think-ft-lookahead gen 20 for 20 generations, acting with the thinker (`--act
+thinker`), same seed and settings otherwise; fresh optimizer. think-mix trains the final policy on
+`--final-target mix` (half the 1-ply target, half the final policy of the thinker with K = 8, D = 8
+at the same root; 22 s per generation), think-1ply-ctrl on the 1-ply target (16 s per generation).
+
+Per-generation mate test at gen 20: thinker 99% / 100%, prior 97% / 92%, 1-ply lookahead 100% /
+100% (mix / control). The mate rate no longer separates the models; mate in n within the DTM does.
+
+Long ablation on both gen-20 checkpoints (`--positions 100`: 300 positions per column, the same
+positions for both; differences under ~4 points are noise):
+
+| Mate in n solved | 3 | 4 | 5 | 6 | 7 | Excess plies |
+|---|---|---|---|---|---|---|
+| prior, control | 53% | 49% | 28% | 25% | 16% | +5.5 |
+| prior, mix | 56% | 55% | 35% | 27% | 27% | +4.5 |
+| D = 1, control | 64% | 57% | 37% | 27% | 18% | +3.5 |
+| D = 1, mix | 67% | 58% | 41% | 28% | 28% | +2.9 |
+| D = 4, control | 70% | 59% | 41% | 29% | 22% | +2.9 |
+| D = 4, mix | 70% | 62% | 45% | 35% | 31% | +2.7 |
+| D = 8, control | 67% | 60% | 39% | 29% | 22% | +3.2 |
+| D = 8, mix | 71% | 62% | 45% | 35% | 28% | +2.5 |
+| memory dropped, control | 51% | 46% | 27% | 23% | 18% | +4.7 |
+| memory dropped, mix | 54% | 50% | 33% | 24% | 23% | +4.3 |
+
+(A first ablation with 30 positions per endgame showed mate in 5 at 57% vs 37%; with 300
+positions the gap is 45% vs 41%. Small ablations are not enough at this level.)
+
+Lessons:
+- **Most of the gain after think-ft-lookahead came from training longer with the thinker acting,
+  not from the target.** Both runs end at the same mate rate and similar excess plies.
+- **The mix target helps a little on long mates, and the gap grows with n:** 0, +3, +4, +6, +9
+  points at D = 4 for mate in 3 to 7. Most of it is in the prior (mate in 7: 27% vs 16%), which
+  distills a final policy that was itself trained toward the deeper thinker.
+- **Depth beyond 2 plies is still unused.** D = 1 to D = 2 adds 1 to 7 points; D = 4 and D = 8 add
+  nothing more, even on mate in 6 and 7, which need lines of 11 to 13 plies. The lines follow the
+  prior's top reply for the defender, not the best defence, and the reader gets nothing from
+  their ends.
+- **The lines are still read:** dropping the memory costs 8 to 19 points at D = 4.
+- Mix costs ~40% more self-play time (the bigger thinker at every position).
+
 ## Lessons across runs
 
 - **Neither model can finish a won game.** In completely winning positions both keep

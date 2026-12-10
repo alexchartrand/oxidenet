@@ -162,15 +162,18 @@ locally with a tiny model, the rest on GPU.ai.
   `1ply`). Both values trained on the value target.
 - [x] **Option to encode rollout positions under `no_grad`** (`--no-line-grad`;
   2.3× faster training step on CPU at batch 128, K = D = 4).
-- [ ] **Ablation:** shuffled / zeroed memory must hurt. Mate-in-n solved vs D.
-  Tools done: every generation logs `thinker/` and `thinker_nomem/` mate tests;
-  `uv run python -m oxidenet.sandbox.ablation <gen.pt> --depths 0,1,2,4,8` gives
-  mate-in-n solved (within the DTM vs a perfect defender) per D and memory mode
-  (normal / none / shuffle). Still to do: a real run, results in results.md. A 3-gen
-  smoke run warm-started from ft-1ply (64 games, 100 steps) didn't use the lines yet
-  (thinker 23% vs no memory 27%); acting with the thinker plays like the prior, so
-  self-play mates dropped (16% to 8%): maybe act with `--act lookahead` while the
-  reader learns.
+- [x] **Ablation:** shuffled / zeroed memory must hurt. Mate-in-n solved vs D.
+  `uv run python -m oxidenet.sandbox.ablation <gen.pt> --depths 0,1,2,4,8`; every
+  generation also logs `thinker/` and `thinker_nomem/` mate tests. think-ft-lookahead
+  (results.md): memory dropped 97% to 69% mate, shuffled 53%, so the reader uses the
+  lines; but D = 1 gives all the gain, depth isn't used yet (1-ply target).
+- [x] **Self-amplification vs 1-ply target** (think-mix vs think-1ply-ctrl, results.md):
+  mix helps a little on long mates (+9 points at mate in 7), but depth beyond D = 2 is
+  still unused.
+- [ ] **Make depth pay.** Ideas: `--final-target budget` (no 1-ply half); a bigger K or
+  every legal move at ply 1 (mate in 1 caps at ~90% with K = 4); branch on the
+  defender's replies instead of its top-1 (the "Later" item); measure mate in 5 to 7
+  with `--positions 100`.
 
 ### Step 3: warm start on full games
 
