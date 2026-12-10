@@ -167,6 +167,8 @@ class Position:
     """The network's V(s) for the side to move when the move was chosen."""
     move: int
     """Index of the move played in the slots."""
+    behavior_prob: float = 1.0
+    """Probability the acting distribution gave the move played (1 at temperature 0)."""
 
 
 @dataclass
@@ -232,10 +234,11 @@ def play_games(
             else:
                 raise ValueError(f"unknown act {act!r}")
             if temperature <= 0:
-                choice = int(np.argmax(scores))
+                choice, prob = int(np.argmax(scores)), 1.0
             else:
                 probs = _softmax(scores.astype(np.float64) / temperature)
                 choice = rng.choices(range(n), weights=probs)[0]
+                prob = float(probs[choice])
 
             traj.positions.append(
                 Position(
@@ -244,6 +247,7 @@ def play_games(
                     q=e.q,
                     value=float(root_values[i]),
                     move=choice,
+                    behavior_prob=prob,
                 )
             )
             game.make_move(e.moves[choice])

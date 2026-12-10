@@ -138,8 +138,10 @@ locally with a tiny model, the rest on GPU.ai.
 - [x] **Tablebase evaluation per generation:** value vs exact DTM (sign accuracy, and
   correlation with γ^DTM), mate rate and excess length against a perfect defender
   (shares code with the "Mate test" item above).
-- [ ] **Experiment:** policy gradient (actor-critic) vs the 1-ply target, from the same
-  start; record in results.md.
+- [x] **Experiment:** policy gradient (actor-critic) vs the 1-ply target, from the same
+  start; record in results.md. `--policy-loss pg` (importance-weighted, `--entropy-weight`,
+  `--is-clip`). From gen 15 of curriculum-max-lookahead the 1-ply target wins clearly;
+  on-policy pg collapses into repetition draws (results.md).
 
 ### Step 2: ThinkNet v1 (sandbox first)
 

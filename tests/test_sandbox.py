@@ -105,6 +105,11 @@ def test_play_games_and_samples(tb: Tablebase) -> None:
     np.testing.assert_allclose(samples.policy.sum(1), 1, rtol=1e-5)
     assert np.all(samples.policy[samples.slots < 0] == 0)
     assert samples.value[-1] == pytest.approx(GAMMA)  # the mate in one, exact
+    assert np.all(samples.behavior_prob == 1)  # temperature 0
+    played = samples.slots[np.arange(n), samples.move]
+    assert np.all(played >= 0)
+    last = trajs[-1].positions[0]
+    assert samples.advantage[-1] == pytest.approx(GAMMA - last.value)  # q(mate) - V(s)
 
     buffer = ReplayBuffer(generations=2)
     for gen in range(3):
@@ -115,6 +120,39 @@ def test_play_games_and_samples(tb: Tablebase) -> None:
     p_loss, v_loss = losses(model, batch, "cpu")
     (p_loss + v_loss).backward()
     assert torch.isfinite(p_loss) and torch.isfinite(v_loss)
+
+    model.zero_grad()
+    p_loss, _ = losses(model, batch, "cpu", policy_loss="pg", entropy_weight=0.01)
+    p_loss.backward()
+    assert torch.isfinite(p_loss)
+    assert all(torch.isfinite(q.grad).all() for q in model.parameters() if q.grad is not None)
+
+
+def test_policy_gradient_raises_moves_with_positive_advantage() -> None:
+    torch.manual_seed(0)
+    model = tiny_net()
+    trajs = play_games(model, [("KQvK", MATE_IN_ONE)] * 2, gamma=GAMMA, act="prior", temperature=1.0,
+                       max_plies=1, rng=random.Random(0))
+    samples = make_samples(trajs, gamma=GAMMA)
+    buffer = ReplayBuffer(generations=1)
+    buffer.add(0, samples)
+    batch = buffer.sample(1, np.random.default_rng(0))
+    batch["advantage"] = torch.tensor([1.0])
+    batch["behavior_prob"] = torch.tensor([1.0])  # importance weight pi(move), below the clip
+
+    def logp_move() -> float:
+        with torch.no_grad():
+            from oxidenet.sandbox.actor import net_outputs
+            logits, _ = net_outputs(model.eval(), batch["planes"].float(), batch["slots"])
+            return torch.log_softmax(logits, -1)[0, batch["move"][0]].item()
+
+    before = logp_move()
+    opt = torch.optim.SGD(model.parameters(), lr=0.1)
+    p_loss, _ = losses(model.train(), batch, "cpu", policy_loss="pg")
+    opt.zero_grad()
+    p_loss.backward()
+    opt.step()
+    assert logp_move() > before
 
 
 def test_mate_test_with_a_perfect_attacker(tb: Tablebase) -> None:

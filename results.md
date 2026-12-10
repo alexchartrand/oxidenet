@@ -231,6 +231,39 @@ Lessons:
   15 generations. Next: longer runs, n-step / TD(lambda) with the lookahead actor, then the
   thinker (depth D lines) to see whether lookahead beyond 1 ply finds the KRK mates.
 
+### Policy gradient vs the 1-ply target (from the same checkpoint)
+
+All three continue gen 15 of curriculum-max-lookahead (policy mate 17%, lookahead mate 61%) for 10
+generations: same seed, same `max` value target (the critic), start positions at any DTM
+(`--start-dtm 0`), fresh optimizer. Only the policy loss and the actor differ. `pg` is actor-critic,
+-w · A · log pi(move) - 0.01 · H(pi), with A = q(move) - V(s) scaled by its batch std and
+w = min(pi(move) / mu(move), 2), mu being the probability the actor gave the move.
+
+| Run (2026-12-10) | Policy loss | Act | Buffer | V corr (win) | Policy mate | Lookahead mate | Self-play mate |
+|---|---|---|---|---|---|---|---|
+| ft-1ply | 1-ply CE | lookahead | 4 gens | 0.64 | **27%** | **84%** | 51% |
+| ft-pg-prior | pg | prior (on-policy) | 1 gen | 0.33 | 0% | 27% | 0% |
+| ft-pg-lookahead | pg, importance-weighted | lookahead | 4 gens | 0.51 | 1% | 71% | 38% |
+
+Gen 10, per endgame (KRvK / KQvK / KRRvK): ft-1ply lookahead 70% / 88% / 94%, policy 4% / 24% / 54%;
+ft-pg-lookahead lookahead 48% / 66% / 100%, policy 0% / 0% / 4%. The mate test has 50 positions per
+endgame, so differences under ~10 points are noise.
+
+Lessons:
+- **The 1-ply target wins clearly.** Continuing it keeps improving both the policy (17% to 27%) and
+  the lookahead (61% to 84%, KRvK 18% to 70%).
+- **On-policy actor-critic collapses.** From gen 2 every self-play game is a repetition draw in ~10
+  plies, the policy forgets how to mate (17% to 0%), and with only draws in the buffer the critic
+  degrades too (V corr 0.48 to 0.33, lookahead 61% to 27%). One sampled move with a noisy advantage
+  per position is far weaker than a target over every legal move, and once games stop reaching mate
+  there is no positive signal left to recover from.
+- **Off-policy pg is stable but doesn't teach the policy.** With the lookahead acting, the critic and
+  the lookahead keep improving (the value target doesn't depend on the policy loss), but the policy
+  falls to ~1%: the lookahead's moves are mostly ones pi gives low probability, so the clipped
+  weights are small and the entropy bonus dominates.
+- Keep the 1-ply target (brain.md option (b)) for ThinkNet's policy; it is also free, since every
+  child is already evaluated.
+
 ## Lessons across runs
 
 - **Neither model can finish a won game.** In completely winning positions both keep

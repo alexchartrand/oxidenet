@@ -14,15 +14,23 @@ from .actor import MAX_MOVES, Trajectory
 from .targets import lambda_returns, nstep_returns, policy_targets
 
 
+FIELDS = ("planes", "slots", "policy", "value", "move", "advantage", "behavior_prob")
+
+
 @dataclass
 class Samples:
     """Training samples: planes (N, NUM_PLANES, 8, 8) uint8, slots (N, MAX_MOVES) int16 policy indices
-    (-1 padding), policy (N, MAX_MOVES) float32 targets aligned with the slots, value (N,) float32 target."""
+    (-1 padding), policy (N, MAX_MOVES) float32 targets aligned with the slots, value (N,) float32 target.
+    For the policy gradient: move (N,) int16 slot of the move played, advantage (N,) float32
+    q(move) - V(s), behavior_prob (N,) float32 probability the actor gave the move played."""
 
     planes: np.ndarray
     slots: np.ndarray
     policy: np.ndarray
     value: np.ndarray
+    move: np.ndarray
+    advantage: np.ndarray
+    behavior_prob: np.ndarray
 
     def __len__(self) -> int:
         return len(self.value)
@@ -35,8 +43,11 @@ class Samples:
                 np.empty((0, MAX_MOVES), np.int16),
                 np.empty((0, MAX_MOVES), np.float32),
                 np.empty(0, np.float32),
+                np.empty(0, np.int16),
+                np.empty(0, np.float32),
+                np.empty(0, np.float32),
             )
-        return Samples(*(np.concatenate([getattr(p, f) for p in parts]) for f in ("planes", "slots", "policy", "value")))
+        return Samples(*(np.concatenate([getattr(p, f) for p in parts]) for f in FIELDS))
 
 
 def make_samples(
@@ -52,7 +63,8 @@ def make_samples(
     - "td": TD(lambda) along the game (`lam` 0: 1-step, 1: the discounted result),
     - "nstep": n-step TD along the game,
     - "max": the 1-ply backup max_a q(a) over every legal move.
-    Policy target: softmax(q / tau) over every legal move."""
+    Policy target: softmax(q / tau) over every legal move. Policy-gradient advantage: the one-step
+    q(move) - V(s), i.e. -gamma * V(s') (exact at a game end) minus the actor's V(s)."""
     parts = []
     for traj in trajs:
         if not traj.positions:
@@ -75,6 +87,9 @@ def make_samples(
                 slots=np.stack([p.slots for p in traj.positions]),
                 policy=policy,
                 value=v,
+                move=np.array([p.move for p in traj.positions], dtype=np.int16),
+                advantage=np.array([p.q[p.move] - p.value for p in traj.positions], dtype=np.float32),
+                behavior_prob=np.array([p.behavior_prob for p in traj.positions], dtype=np.float32),
             )
         )
     return Samples.concat(parts)
@@ -110,4 +125,7 @@ class ReplayBuffer:
             "slots": torch.from_numpy(data.slots[i].astype(np.int64)),
             "policy": torch.from_numpy(data.policy[i]),
             "value": torch.from_numpy(data.value[i]),
+            "move": torch.from_numpy(data.move[i].astype(np.int64)),
+            "advantage": torch.from_numpy(data.advantage[i]),
+            "behavior_prob": torch.from_numpy(data.behavior_prob[i]),
         }

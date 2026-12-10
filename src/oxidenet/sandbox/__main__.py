@@ -81,6 +81,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     t.add_argument("--batch-size", type=int, default=256)
     t.add_argument("--lr", type=float, default=1e-3)
     t.add_argument("--value-weight", type=float, default=1.0)
+    t.add_argument(
+        "--policy-loss",
+        choices=["1ply", "pg"],
+        default="1ply",
+        help="1ply: cross-entropy to softmax(q / tau); pg: actor-critic, -A * log pi(move) with A = q(move) - V(s)",
+    )
+    t.add_argument("--entropy-weight", type=float, default=0.01, help="pg: entropy bonus on the policy")
+    t.add_argument(
+        "--is-clip", type=float, default=2.0, help="pg: cap on the importance weight pi(move) / behavior prob"
+    )
 
     e = p.add_argument_group("evaluation")
     e.add_argument("--eval-every", type=int, default=1, help="generations between evaluations (0: never)")
@@ -91,18 +101,39 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def losses(
-    model: torch.nn.Module, batch: dict[str, torch.Tensor], device: torch.device | str
+    model: torch.nn.Module,
+    batch: dict[str, torch.Tensor],
+    device: torch.device | str,
+    *,
+    policy_loss: str = "1ply",
+    entropy_weight: float = 0.0,
+    is_clip: float = 2.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """(policy cross-entropy against the 1-ply targets, value cross-entropy against the soft WDL of the
-    scalar targets: win max(t, 0), loss max(-t, 0), draw 1 - |t|, whose expected score is t). Averaged
-    over a LoopNet's iterations in training mode."""
+    """(policy loss, value cross-entropy against the soft WDL of the scalar targets: win max(t, 0),
+    loss max(-t, 0), draw 1 - |t|, whose expected score is t). Averaged over a LoopNet's iterations in
+    training mode. Policy loss:
+    - "1ply": cross-entropy against the 1-ply targets softmax(q / tau),
+    - "pg": actor-critic, -w * A * log pi(move) - entropy_weight * H(pi), with the advantage A scaled by
+      its batch std and the importance weight w = min(pi(move) / behavior_prob, is_clip), detached,
+      which corrects for moves sampled by an older policy or by the lookahead."""
     slots = batch["slots"].to(device)
     logits, value = net_outputs(model, batch["planes"].to(device).float(), slots)
     if logits.dim() == 2:
         logits, value = logits[None], value[None]
-    logp = torch.log_softmax(logits.float(), dim=-1)
-    target = batch["policy"].to(device)
-    p_loss = -torch.where(slots >= 0, target * logp, 0.0).sum(-1).mean()
+    legal = slots >= 0
+    logp = torch.where(legal, torch.log_softmax(logits.float(), dim=-1), 0.0)
+    if policy_loss == "1ply":
+        p_loss = -(batch["policy"].to(device) * logp).sum(-1).mean()
+    elif policy_loss == "pg":
+        move = batch["move"].to(device)
+        logp_a = logp.gather(-1, move[None, :, None].expand(len(logp), -1, 1)).squeeze(-1)
+        adv = batch["advantage"].to(device)
+        adv = adv / (adv.std() + 1e-6) if len(adv) > 1 else adv
+        w = (logp_a.detach().exp() / batch["behavior_prob"].to(device)).clamp(max=is_clip)
+        entropy = -(logp.exp() * logp).sum(-1)
+        p_loss = -(w * adv * logp_a).mean() - entropy_weight * entropy.mean()
+    else:
+        raise ValueError(f"unknown policy loss {policy_loss!r}")
 
     t = batch["value"].to(device)
     wdl = torch.zeros(len(t), 3, device=device)
@@ -180,7 +211,14 @@ def main(argv: list[str] | None = None) -> None:
         model.train()
         p_sum = v_sum = 0.0
         for _ in range(args.train_steps):
-            p_loss, v_loss = losses(model, buffer.sample(args.batch_size, np_rng), args.device)
+            p_loss, v_loss = losses(
+                model,
+                buffer.sample(args.batch_size, np_rng),
+                args.device,
+                policy_loss=args.policy_loss,
+                entropy_weight=args.entropy_weight,
+                is_clip=args.is_clip,
+            )
             loss = p_loss + args.value_weight * v_loss
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
