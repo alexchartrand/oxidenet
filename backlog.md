@@ -116,18 +116,26 @@ locally with a tiny model, the rest on GPU.ai.
 
 ### Step 1: endgame sandbox (local, tiny model)
 
-- [ ] **Batched self-play actor.** Play many games at once from tablebase start
+- [x] **Batched self-play actor.** `oxidenet.sandbox.actor`: every ply expands all legal
+  moves of all games and evaluates the children in one call (gives the 1-ply targets and the next
+  ply's policy for free); `--act prior|lookahead`. The 50-move rule truncates (no move counter
+  in the input) and a twofold repetition is a draw by default (`--repetition`). Play many games at once from tablebase start
   positions (KRK, KQK, KRRK), one network call per ply for the whole batch, temperature
   sampling, terminal detection (mate, stalemate, repetition, 50-move rule). Move
   generation in Rust; a Python loop over the Rust `Game` is fine at this size.
-- [ ] **Replay buffer** of (position, legal mask, policy target, value target) from the
+- [x] **Replay buffer** of (position, legal mask, policy target, value target) from the
   last N generations, in memory (small: endgame positions only).
-- [ ] **TD value targets** with the board flip (target −V(s′), exact −1 / 0 at
-  terminals) and a discount γ. Compare 1-ply, n-step and TD(λ) targets.
-- [ ] **1-ply policy-improvement target:** π_target ∝ softmax(−V(child)/τ) over every
+- [x] **TD value targets** with the board flip (target −V(s′), exact −1 / 0 at
+  terminals) and a discount γ. `--value-target td` (`--lam`), `nstep`, `max`
+  (max over every child). Compared so far: TD(0) with the raw policy acting doesn't start,
+  `max` with the lookahead actor does (results.md). Still to compare: n-step / TD(λ) with the
+  lookahead actor.
+- [x] **1-ply policy-improvement target:** π_target ∝ softmax(−V(child)/τ) over every
   legal move, cross-entropy on the policy.
-- [ ] **Training loop:** alternate generate → train, checkpoint per generation.
-- [ ] **Tablebase evaluation per generation:** value vs exact DTM (sign accuracy, and
+- [x] **Training loop:** alternate generate → train, checkpoint per generation.
+  `uv run python -m oxidenet.sandbox` (defaults: `--value-target max --act lookahead`), with
+  a DTM curriculum on the start positions (`--start-dtm`, `--start-dtm-step`).
+- [x] **Tablebase evaluation per generation:** value vs exact DTM (sign accuracy, and
   correlation with γ^DTM), mate rate and excess length against a perfect defender
   (shares code with the "Mate test" item above).
 - [ ] **Experiment:** policy gradient (actor-critic) vs the 1-ply target, from the same

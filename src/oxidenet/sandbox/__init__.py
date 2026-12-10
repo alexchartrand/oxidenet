@@ -1,0 +1,36 @@
+"""ThinkNet step 1: the endgame sandbox (brain.md, "ThinkNet: thinking on the board").
+
+A tiny network learns to mate in KRK, KQK and KRRK from zero by self-play, with TD value targets and
+a 1-ply policy-improvement target, measured against the DTM tablebases after every generation.
+
+    uv run python -m oxidenet.sandbox --generations 20
+
+Value convention: V(s) is the expected score for the side to move, the target for V(s) is -gamma * V(s')
+for the position s' after the move, a checkmated side to move is worth exactly -1 and a draw 0. A mate
+in n plies is then worth gamma^n (see `exact_value`).
+"""
+
+from .actor import Position, Trajectory, expand, play_games, run_net
+from .buffer import ReplayBuffer, Samples, make_samples
+from .evaluate import mate_test, value_metrics
+from .positions import ENDGAMES, exact_value, random_positions
+from .targets import lambda_returns, nstep_returns, policy_targets
+
+__all__ = [
+    "ENDGAMES",
+    "Position",
+    "ReplayBuffer",
+    "Samples",
+    "Trajectory",
+    "exact_value",
+    "expand",
+    "lambda_returns",
+    "make_samples",
+    "mate_test",
+    "nstep_returns",
+    "play_games",
+    "policy_targets",
+    "random_positions",
+    "run_net",
+    "value_metrics",
+]

@@ -201,6 +201,36 @@ Val numbers are from `best.pt` (lowest validation loss), on at most 200 validati
   - With the UCI filters it mates in every win; it mostly loses on blunders rather than
     failing to convert.
 
+## ThinkNet endgame sandbox (step 1)
+
+Self-play from zero on KRvK, KQvK and KRRvK (`uv run python -m oxidenet.sandbox`), tiny LoopNet
+(d64, 2+1 layers, 140k params), CPU, 256 games and 200 steps of 256 per generation, gamma 0.97,
+tau 0.02, twofold repetition = draw. Evaluated after every generation on fixed positions: value
+against the exact gamma^DTM (sign accuracy, correlation within the winning side), and the mate test
+(attacker to move vs a perfect tablebase defender, 50 positions per endgame) with the policy alone
+and with the 1-ply lookahead (argmax of -gamma V(child)). Runs in `runs/sandbox/`.
+
+| Run (2026-12-10) | Start positions | Value target | Act | Gens | V sign | V corr (win) | Policy mate | Lookahead mate |
+|---|---|---|---|---|---|---|---|---|
+| first-prior | uniform | TD(0) | prior, T = 1 | 4 (stopped) | 0.58 | 0.68 | 1% | 16% |
+| curriculum-prior | DTM ≤ 3 + 2/gen | TD(0) | prior, T = 1 | 2 (stopped) | 0.58 | 0.12 | 0% | 19% |
+| curriculum-max-lookahead | DTM ≤ 3 + 2/gen (31 at gen 15) | max_a q | 1-ply lookahead, T = 1 | 15 | 1.00 | 0.48 | 17% | 61% |
+
+Last run per endgame, gen 15: lookahead mate rate KRRvK 92% (+3.5 plies over DTM), KQvK 72%
+(+27), KRvK 18% (+24); policy alone 24% / 26% / 0%.
+
+Lessons:
+- **From zero, sampling the raw policy never gets going.** ~87% of games end in repetition
+  draws, ~2% in mate, so V(child) is the same for every move, the 1-ply targets are flat and
+  TD(0) along the played line never sees a mate. A DTM curriculum alone didn't fix it.
+- **What works: bootstrap from every child, act with the lookahead.** The `max` value target
+  sets V(s) = max_a q(a), so every visited mate-in-one gets its exact value at once, and acting
+  from softmax(q / tau) plays those mates. Values then spread back from mate (sign accuracy 1.0
+  from gen 6) and the policy starts distilling the lookahead (0% to 17%).
+- **KRvK is the hardest** (DTM up to 31 plies, needs a plan, not a 1-ply hunt): 18% after
+  15 generations. Next: longer runs, n-step / TD(lambda) with the lookahead actor, then the
+  thinker (depth D lines) to see whether lookahead beyond 1 ply finds the KRK mates.
+
 ## Lessons across runs
 
 - **Neither model can finish a won game.** In completely winning positions both keep
