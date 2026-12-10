@@ -12,7 +12,7 @@ reported as `info score cp` (or `score mate 1`) before each `bestmove`. Point th
 virtual environment (.venv/bin/oxidenet-uci) with the checkpoint as its argument.
 
 For a looped network (--model loopnet), the Iterations option (or --iterations) sets how many times
-the refinement block runs per move: more iterations, more "thinking", slower moves.
+the refinement block runs per move (default PLAY_ITERATIONS = 1): more iterations, more "thinking", slower moves.
 """
 
 from __future__ import annotations
@@ -39,15 +39,20 @@ WINNING_SCORE = 0.5
 # fraction of the top move's (0: off).
 MOVES_LEFT_MARGIN = 0.5
 
+# Looped networks: refinement iterations per move when playing or evaluating, whatever the training
+# maximum was (iteration 1 scores as well as 2-8 on puzzles and is the fastest; see results.md).
+PLAY_ITERATIONS = 1
+
 
 def load_model(path: Path, device: torch.device | str = "cpu") -> torch.nn.Module:
     """The network stored in a training checkpoint, in eval mode. A LoopNet is rebuilt from the run's
-    saved settings; an MLP's layer sizes are read from the weights."""
+    saved settings and runs PLAY_ITERATIONS iterations; an MLP's layer sizes are read from the weights."""
     ckpt = torch.load(path, map_location=device, weights_only=False)
     state, args = ckpt["model"], ckpt.get("args", {})
     if args.get("model") == "loopnet":
         model = build_model(args)
         model.load_state_dict(state)
+        model.iterations = PLAY_ITERATIONS
         return model.to(device).eval()
     if "value.0.weight" not in state:
         raise ValueError(f"{path} was saved before the value head was added: retrain it")
@@ -215,7 +220,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--temperature", type=float, default=0.0, help="sample moves at this temperature (0: best move)")
     p.add_argument("--threads", type=int, default=1, help="PyTorch CPU threads")
     p.add_argument(
-        "--iterations", type=int, default=None, help="looped networks: refinement iterations per move (default: as trained)"
+        "--iterations", type=int, default=None, help="looped networks: refinement iterations per move (default: 1)"
     )
     args = p.parse_args(argv)
 

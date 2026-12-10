@@ -87,7 +87,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("checkpoint", type=Path, help="training checkpoint (best.pt or last.pt)")
     p.add_argument("--puzzles", type=Path, default=Path("output/puzzles.csv"))
     p.add_argument("--limit", type=int, default=None, help="only the first N puzzles")
-    p.add_argument("--iterations", type=int, default=None, help="looped networks: refinement iterations (default: as trained)")
+    p.add_argument("--iterations", type=int, default=None, help="looped networks: refinement iterations (default: 1)")
     p.add_argument("--threads", type=int, default=4, help="PyTorch CPU threads")
     p.add_argument("--out", type=Path, default=None, help="write puzzle_id,rating,correct per puzzle to this CSV")
     args = p.parse_args(argv)

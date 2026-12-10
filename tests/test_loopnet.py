@@ -141,7 +141,7 @@ def test_train_and_play(tmp_path: Path) -> None:
     commands = ["uci", "setoption name Iterations value 7", "position startpos moves e2e4", "go"]
     uci_loop(engine, io.StringIO("\n".join(commands) + "\n"), out)
     lines = out.getvalue().splitlines()
-    assert "option name Iterations type spin default 2 min 0 max 64" in lines
+    assert "option name Iterations type spin default 1 min 0 max 64" in lines
     assert engine.model.iterations == 7
     game = Game()
     game.make_move("e2e4")
