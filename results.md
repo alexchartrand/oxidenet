@@ -356,6 +356,21 @@ Lessons:
 - **The lines are still read:** dropping the memory costs 8 to 19 points at D = 4.
 - Mix costs ~40% more self-play time (the bigger thinker at every position).
 
+### How well the prior defends inside the lines
+
+`uv run python -m oxidenet.sandbox.defense runs/sandbox/<run>/gen-020.pt` (200 attacker-to-move roots per
+endgame, the prior's top-4 attacker moves played from each: the positions the lines reach at ply 2). Is
+the defender's best reply (the longest mate, from the tablebase) the prior's top reply?
+
+| | Best reply is top 1 | in top 2 | in top 3 | Plies of mate lost by top 1 |
+|---|---|---|---|---|
+| think-mix | 88% | 97% | 99% | 0.3 |
+| think-1ply-ctrl | 88% | 97% | 100% | 0.3 |
+
+(Per endgame within 85% to 90%.) The lines' defender is nearly perfect, so their ends are not
+misleading because of weak defence: branching on the defender's replies can only add a little. What
+holds depth back is the target, which never rewards what the line ends say.
+
 ## Lessons across runs
 
 - **Neither model can finish a won game.** In completely winning positions both keep

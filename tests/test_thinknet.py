@@ -143,7 +143,11 @@ def test_think_and_selfplay_samples() -> None:
         assert model.mem_encoding.weight.grad is not None and model.base.embed.weight.grad is not None
 
 
-def test_main_thinknet_generation_and_ablation(tmp_path) -> None:
+@pytest.mark.parametrize(
+    "extra",
+    [["--final-target", "mix"], ["--final-target", "backup", "--value-target", "backup", "--branch", "2", "--wide"]],
+)
+def test_main_thinknet_generation_and_ablation(tmp_path, extra: list[str]) -> None:
     tables = Path("output/tablebases")
     if not (tables / "KQvK.dtm").exists():
         pytest.skip("no tablebases in output/tablebases (rust/tools/dtm-build)")
@@ -151,8 +155,8 @@ def test_main_thinknet_generation_and_ablation(tmp_path) -> None:
         ["--tablebases", str(tables), "--endgames", "KQvK", "--out", str(tmp_path), "--generations", "1",
          "--games", "3", "--max-plies", "6", "--train-steps", "2", "--batch-size", "4", "--dim", "16",
          "--heads", "2", "--enc-layers", "1", "--reader-layers", "1", "--model", "thinknet", "--act", "thinker",
-         "--lines", "2", "--line-depth", "2", "--final-target", "mix", "--eval-value", "3", "--eval-mate", "2",
-         "--eval-max-plies", "4"]
+         "--lines", "2", "--line-depth", "2", "--eval-value", "3", "--eval-mate", "2", "--eval-max-plies", "4",
+         *extra]
     )
     row = json.loads((tmp_path / "metrics.jsonl").read_text())
     assert "thinker/mate_rate" in row and "thinker_nomem/mate_rate" in row and "loss_final_policy" in row
@@ -166,3 +170,87 @@ def test_main_thinknet_generation_and_ablation(tmp_path) -> None:
             "--positions", "2", "--mate-positions", "2", "--max-plies", "4", "--out", str(out)])
     rows = [json.loads(line) for line in out.read_text().splitlines()]
     assert len(rows) == 1 + 3 * 2 and "mate_in_1" in rows[0]
+
+
+def test_play_lines_branch_on_defender_replies() -> None:
+    model = tiny_thinknet()
+    game = Game("8/8/8/4k3/8/8/2R5/K7 w - - 0 1")
+    one = play_lines(model, [game], lines=2, depth=3)
+    two = play_lines(model, [game], lines=2, depth=3, branch=3)
+    assert two.planes.shape[:3] == (1, 6, 3) and two.branch == 3
+    for i in range(2):
+        rows = slice(3 * i, 3 * i + 3)
+        assert (two.root_move[0, rows] == one.root_move[0, i]).all()
+        # Branch 0 is the unbranched line; the others start at ply 1 with another reply.
+        np.testing.assert_array_equal(two.planes[0, 3 * i], one.planes[0, i])
+        assert two.valid[0, rows, 0].tolist() == [True, False, False]
+        assert two.valid[0, rows, 1:].all()
+        replies = {two.planes[0, 3 * i + b, 1].tobytes() for b in range(3)}
+        assert len(replies) == 3
+
+
+def test_line_backup() -> None:
+    from oxidenet.sandbox.targets import line_backup
+
+    q = np.array([0.1, 0.2, 0.3], np.float32)
+    slots = np.array([10, 11, 12, -1])
+    root_move = np.array([10, 10, 12, -1])
+    valid = np.array([[True, True, True], [False, True, False], [True, False, False], [False] * 3])
+    # Values for the side to move at each ply: the opponent at plies 0 and 2, the root side at ply 1.
+    value = np.array([[0.0, 0.0, -0.5], [0.0, 0.4, 0.0], [-1.0, 0.0, 0.0], [0.0] * 3], np.float32)
+    got = line_backup(q, slots, root_move, valid, value, gamma=0.9)
+    # Move 10: min(0.9^3 * 0.5 at ply 2, 0.9^2 * 0.4 at ply 1); move 11 keeps q; move 12 mates at once.
+    np.testing.assert_allclose(got, [min(0.9**3 * 0.5, 0.9**2 * 0.4), 0.2, 0.9], rtol=1e-6)
+
+
+def test_reader_children_and_old_checkpoints() -> None:
+    from oxidenet.sandbox.actor import expand
+    from oxidenet.sandbox.thinker import children
+
+    model = tiny_thinknet()
+    x, legal, games = roots(FENS)
+    lines = play_lines(model, games, 2, 2, branch=2)
+    lines.child_slot, lines.child_value, lines.child_result = children(expand(model, games, 1.0, 2))
+    mate = list(legal_slots(games[0])).index(lines.child_slot[0][games[0].legal_moves().index("h2h8")])
+    assert lines.child_result[0, mate] == ROOT_WINS and lines.child_value[0, mate] == 1
+    wide = lines.torch()
+    state = {k: v for k, v in model.state_dict().items() if not k.startswith(("mem_branch.", "child_"))}
+    model.load_state_dict(state)  # a checkpoint from before branches and children
+    with pytest.raises(RuntimeError):
+        model.load_state_dict({k: v for k, v in state.items() if not k.startswith("mem_line.")})
+    with torch.no_grad():
+        _, _, before, before_v = model.read(x, legal, wide)
+        _, _, narrow, narrow_v = model.read(x, legal, type(wide)(*(getattr(wide, f) for f in ("planes", "root_move", "valid", "result", "value")), 2))
+        torch.testing.assert_close(before_v, narrow_v)  # zero-initialised: no effect until trained
+        torch.nn.init.normal_(model.child_value.weight)
+        torch.nn.init.normal_(model.mem_branch.weight)
+        _, _, after, after_v = model.read(x, legal, wide)
+    assert not torch.allclose(before_v, after_v)
+    assert torch.isinf(after[~legal]).all() and torch.isfinite(after[legal]).all()
+
+
+def test_selfplay_branch_wide_backup() -> None:
+    model = tiny_thinknet(lines=2, depth=3)
+    tb = Tablebase()
+    tb.build("KQvK")
+    rng = random.Random(0)
+    starts = [("KQvK", f) for f, _ in random_positions(tb, "KQvK", 3, rng)] + [("KQvK", MATE_IN_ONE)]
+    trajs = play_games(model, starts, gamma=GAMMA, act="thinker", max_plies=5, rng=rng, think=(2, 3), branch=2,
+                       wide=True)
+    samples = make_samples(trajs, gamma=GAMMA, value_target="backup")
+    n = sum(len(t.positions) for t in trajs)
+    assert samples.line_move.shape == (n, 4) and samples.child_value.shape == (n, 96)
+    np.testing.assert_allclose(samples.backup_policy.sum(1), 1, rtol=1e-5)
+    np.testing.assert_array_equal(samples.value, samples.backup_value)
+    assert np.all(np.abs(samples.backup_value) <= 1)
+    mated = [t for t in trajs if t.start_fen == MATE_IN_ONE][0]
+    assert ROOT_WINS in mated.positions[0].lines.child_result
+
+    buffer = ReplayBuffer(generations=1)
+    buffer.add(0, samples)
+    batch = buffer.sample(5, np.random.default_rng(0))
+    model.train()
+    parts = thinker_losses(model, batch, "cpu", final_target="backup", branch=2)
+    sum(parts.values()).backward()
+    assert all(torch.isfinite(v) for v in parts.values())
+    assert model.child_value.weight.grad is not None and model.mem_branch.weight.grad is not None

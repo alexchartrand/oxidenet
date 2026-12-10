@@ -59,6 +59,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     m.add_argument("--line-depth", type=int, default=4, help="ThinkNet: plies per line D")
     m.add_argument("--reader-layers", type=int, default=2, help="ThinkNet: reader transformer layers")
     m.add_argument(
+        "--branch", type=int, default=1, help="ThinkNet: each line splits on the defender's top-B replies at ply 2"
+    )
+    m.add_argument(
+        "--wide",
+        action="store_true",
+        help="ThinkNet: the reader also sees every legal move's child (value and result; full width at ply 1)",
+    )
+    m.add_argument(
         "--prior-iterations",
         type=int,
         default=0,
@@ -88,7 +96,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     s.add_argument("--start-dtm-step", type=int, default=2, help="curriculum: plies added to the limit per generation")
 
     t = p.add_argument_group("training")
-    t.add_argument("--value-target", choices=["td", "nstep", "max"], default="max")
+    t.add_argument(
+        "--value-target",
+        choices=["td", "nstep", "max", "backup"],
+        default="max",
+        help="backup: max over moves of the lines' D-ply backup (ThinkNet)",
+    )
     t.add_argument("--lam", type=float, default=0.0, help="TD(lambda): 0 = 1-step, 1 = game result")
     t.add_argument("--nstep", type=int, default=4)
     t.add_argument("--buffer-generations", type=int, default=4)
@@ -110,9 +123,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     k = p.add_argument_group("ThinkNet training")
     k.add_argument(
         "--final-target",
-        choices=["1ply", "budget", "mix"],
+        choices=["1ply", "budget", "mix", "backup"],
         default="1ply",
-        help="final policy target: the 1-ply softmax(q / tau), the thinker with a bigger budget, or their average",
+        help="final policy target: the 1-ply softmax(q / tau), the thinker with a bigger budget, their average, "
+        "or softmax of the lines' D-ply backup (min over the defender's branches; 1-ply q for moves without lines)",
     )
     k.add_argument("--budget-scale", type=int, default=2, help="the bigger budget: K and D times this")
     k.add_argument(
@@ -184,14 +198,24 @@ def thinker_losses(
     final_target: str = "1ply",
     prior_target: str = "final",
     line_grad: bool = True,
+    branch: int = 1,
 ) -> dict[str, torch.Tensor]:
     """ThinkNet's losses, each a cross-entropy: "final_policy" against the 1-ply target, the bigger
-    thinker's policy or their average (`final_target`); "prior_policy" against the reader's final policy,
+    thinker's policy, their average or the lines' backup (`final_target`); "prior_policy" against the reader's final policy,
     detached, or the 1-ply target (`prior_target`); "final_value" and "prior_value" against the soft WDL
     of the value targets (see `losses`)."""
     slots = batch["slots"].to(device)
+    wide = batch["child_value"].shape[1] > 0
     lines = Lines(
-        batch["line_planes"], batch["line_move"], batch["line_valid"], batch["line_result"], batch["line_value"]
+        batch["line_planes"],
+        batch["line_move"],
+        batch["line_valid"],
+        batch["line_result"],
+        batch["line_value"],
+        branch,
+        batch["slots"] if wide else None,
+        batch["child_value"] if wide else None,
+        batch["child_result"] if wide else None,
     ).to(device)
     prior, prior_v, final, final_v = model.read(
         batch["planes"].to(device).float(), dense_legal(slots), lines, line_grad=line_grad
@@ -207,6 +231,8 @@ def thinker_losses(
         target = batch["budget_policy"].to(device)
     elif final_target == "mix":
         target = 0.5 * (one_ply + batch["budget_policy"].to(device))
+    elif final_target == "backup":
+        target = batch["backup_policy"].to(device)
     else:
         raise ValueError(f"unknown final target {final_target!r}")
     if prior_target == "final":
@@ -263,6 +289,8 @@ def main(argv: list[str] | None = None) -> None:
     thinknet = isinstance(model, ThinkNet)
     if args.act == "thinker" and not thinknet:
         raise SystemExit("--act thinker needs --model thinknet")
+    if not thinknet and ("backup" in (args.value_target, args.final_target) or args.branch != 1 or args.wide):
+        raise SystemExit("--branch, --wide and the backup targets need --model thinknet")
     if args.init_from:
         ckpt = torch.load(args.init_from, map_location=args.device, weights_only=False)
         if thinknet and ckpt["args"].get("model") == "loopnet":
@@ -300,8 +328,10 @@ def main(argv: list[str] | None = None) -> None:
             device=args.device,
             think=(args.lines, args.line_depth) if thinknet else None,
             budget=(args.lines * args.budget_scale, args.line_depth * args.budget_scale)
-            if thinknet and args.final_target != "1ply"
+            if thinknet and args.final_target in ("budget", "mix")
             else None,
+            branch=args.branch,
+            wide=args.wide,
         )
         samples = make_samples(
             trajs, gamma=args.gamma, value_target=args.value_target, lam=args.lam, nstep=args.nstep, tau=args.tau
@@ -321,6 +351,7 @@ def main(argv: list[str] | None = None) -> None:
                     final_target=args.final_target,
                     prior_target=args.prior_target,
                     line_grad=args.line_grad,
+                    branch=args.branch,
                 )
                 p_loss = parts["final_policy"] + parts["prior_policy"]
                 v_loss = parts["final_value"] + parts["prior_value"]
@@ -356,7 +387,12 @@ def main(argv: list[str] | None = None) -> None:
             ]
             if thinknet:
                 choosers += [
-                    (name, thinker_chooser(model, args.lines, args.line_depth, args.repetition, memory, args.device))
+                    (
+                        name,
+                        thinker_chooser(
+                            model, args.lines, args.line_depth, args.repetition, memory, args.device, args.branch, args.wide
+                        ),
+                    )
                     for name, memory in (("thinker", "normal"), ("thinker_nomem", "none"))
                 ]
             for name, chooser in choosers:

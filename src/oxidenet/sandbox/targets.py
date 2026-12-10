@@ -38,3 +38,30 @@ def policy_targets(q: np.ndarray, tau: float) -> np.ndarray:
     z = q / tau
     z = np.exp(z - z.max())
     return (z / z.sum()).astype(np.float32)
+
+
+def line_backup(
+    q: np.ndarray, slots: np.ndarray, root_move: np.ndarray, valid: np.ndarray, value: np.ndarray, gamma: float
+) -> np.ndarray:
+    """The D-ply backup of a root's moves from its lines: for a move with lines, the minimum over its
+    lines (the defender's branches) of gamma^(j + 1) times the value at the line's last ply j, from the
+    root side's point of view (exact if the line ended there); for a move without lines, its 1-ply q.
+
+    q (n_moves,) the 1-ply values, slots (>= n_moves,) the moves' policy indices; root_move (L,),
+    valid (L, D) and value (L, D) as in `thinker.LineArrays` (value for the side to move at each ply)."""
+    out = q.astype(np.float32).copy()
+    found: dict[int, float] = {}
+    for line in range(len(root_move)):
+        plies = np.nonzero(valid[line])[0]
+        if root_move[line] < 0 or not len(plies):
+            continue
+        j = int(plies[-1])
+        v = float(value[line, j])
+        backed = gamma ** (j + 1) * (-v if j % 2 == 0 else v)
+        move = int(root_move[line])
+        found[move] = min(found.get(move, backed), backed)
+    if found:
+        index = {int(s): i for i, s in enumerate(slots[: len(q)])}
+        for move, backed in found.items():
+            out[index[move]] = backed
+    return out

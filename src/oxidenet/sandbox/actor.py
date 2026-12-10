@@ -210,6 +210,8 @@ def play_games(
     device: torch.device | str = "cpu",
     think: tuple[int, int] | None = None,
     budget: tuple[int, int] | None = None,
+    branch: int = 1,
+    wide: bool = False,
 ) -> list[Trajectory]:
     """Self-play games from (endgame, FEN) start positions, all advanced together.
 
@@ -221,7 +223,8 @@ def play_games(
 
     ThinkNet: `think` = (K, D) plays and reads K lines of depth D at every position and stores the lines
     with it (needed to train the reader); `budget` = (K', D') also stores the final policy of a thinker
-    with that bigger budget (a training target)."""
+    with that bigger budget (a training target). Both thinkers split their lines on `branch` defender
+    replies at ply 2 and, if `wide`, see every legal move's child (the expansion's)."""
     rng = rng or random.Random()
     model.eval()
     if act == "thinker" and think is None:
@@ -239,8 +242,9 @@ def play_games(
     while active:
         active_games = [games[i] for i in active]
         expansions = expand(model, active_games, gamma, repetition, device)
-        thought = run_thinker(model, active_games, *think, repetition, device) if think else None
-        big = run_thinker(model, active_games, *budget, repetition, device) if budget else None
+        extra = dict(branch=branch, wide=wide, expansions=expansions)
+        thought = run_thinker(model, active_games, *think, repetition, device, **extra) if think else None
+        big = run_thinker(model, active_games, *budget, repetition, device, **extra) if budget else None
         still = []
         for row, (i, e) in enumerate(zip(active, expansions)):
             game, traj = games[i], trajs[i]

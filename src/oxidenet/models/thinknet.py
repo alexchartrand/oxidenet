@@ -3,10 +3,14 @@
 
     root position ── LoopNet (square transformer, `prior_iterations` looped) ──┬─ prior policy, prior value
                                                                               └─ root square + legal-move tokens
-    K root lines of depth D (played outside the network, with the rules, following the prior):
-        one memory token per (line i, ply j) = pooled encoding of the position (square transformer)
+    K root lines of depth D (played outside the network, with the rules, following the prior), each
+    split into B branches on the defender's top-B replies at ply 2 (B = 1: no branching):
+        one memory token per (line, ply j) = pooled encoding of the position (square transformer)
             + its prior value from the rollout (root's point of view; exact if the line ended there)
-            + result embedding + ply embedding + line embedding + root move i's token
+            + result embedding + ply embedding + root-move rank embedding + branch embedding
+            + the root move's token
+    optionally every legal move's child (full width at ply 1): its value and result are added to the
+        move's token
     reader transformer over [root squares, root legal moves, memory] ── final policy, final value
 
 The network never plays moves itself: `forward(x, legal)` is the prior alone (so code written for
@@ -18,7 +22,7 @@ to end.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 import torch
 import torch.nn as nn
@@ -42,26 +46,48 @@ class Lines:
     result: (N, K, D) long, NONE or the exact result (ROOT_WINS / DRAWN / ROOT_LOSES) if the line ended
         by the rules at this ply (the last valid ply of the line).
     value: (N, K, D) float, the position's value for its side to move (the prior's expected score, or
-        the exact -1 / 0 at an end), as the rollout saw it."""
+        the exact -1 / 0 at an end), as the rollout saw it.
+    branch: B, the lines are K / B root moves times B branches: line l has root-move rank l // B and
+        branch l % B (the defender's reply of that rank at ply 1; the ply-0 position is only valid in
+        branch 0).
+    child_slot, child_value, child_result: (N, M) full width at ply 1, or None: policy indices of the
+        root's legal moves (-1 padding), the value of each child for the root side (the negated value
+        for the child's side to move; exact if the child is over) and its result (NONE or an end)."""
 
     planes: torch.Tensor
     root_move: torch.Tensor
     valid: torch.Tensor
     result: torch.Tensor
     value: torch.Tensor
+    branch: int = 1
+    child_slot: torch.Tensor | None = None
+    child_value: torch.Tensor | None = None
+    child_result: torch.Tensor | None = None
 
     @property
     def shape(self) -> tuple[int, int]:
         return self.valid.shape[1], self.valid.shape[2]
 
+    def _replace(self, **changes) -> Lines:
+        return Lines(**{f.name: changes.get(f.name, getattr(self, f.name)) for f in fields(self)})
+
     def to(self, device: torch.device | str) -> Lines:
-        return Lines(*(t.to(device) for t in (self.planes, self.root_move, self.valid, self.result, self.value)))
+        return self._replace(
+            **{f.name: getattr(self, f.name).to(device) for f in fields(self) if isinstance(getattr(self, f.name), torch.Tensor)}
+        )
 
     def shuffled(self) -> Lines:
-        """Every root gets the lines of the next root in the batch (keeping its own root moves): the
-        ablation that checks the reader uses what the lines found."""
+        """Every root gets the lines of the next root in the batch (keeping its own root moves and
+        children): the ablation that checks the reader uses what the lines found."""
         roll = lambda t: t.roll(1, dims=0)  # noqa: E731
-        return Lines(roll(self.planes), self.root_move, roll(self.valid), roll(self.result), roll(self.value))
+        return self._replace(
+            planes=roll(self.planes), valid=roll(self.valid), result=roll(self.result), value=roll(self.value)
+        )
+
+
+OPTIONAL_KEYS = ("mem_branch.", "child_value.", "child_result.")
+"""Parameters added after the first ThinkNet runs; zero-initialised (no effect), so older checkpoints
+load without them."""
 
 
 class ThinkNet(nn.Module):
@@ -80,6 +106,7 @@ class ThinkNet(nn.Module):
         ff_mult: int = 2,
         max_lines: int = 64,
         max_depth: int = 64,
+        max_branch: int = 16,
     ) -> None:
         super().__init__()
         self.lines = lines
@@ -98,6 +125,11 @@ class ThinkNet(nn.Module):
         self.mem_line = nn.Embedding(max_lines, dim)
         self.mem_move = nn.Linear(dim, dim, bias=False)
         self.mem_type = nn.Parameter(torch.randn(dim) * 0.02)
+        self.mem_branch = nn.Embedding(max_branch, dim)
+        self.child_value = nn.Linear(1, dim)
+        self.child_result = nn.Embedding(4, dim)
+        for p in (self.mem_branch.weight, self.child_value.weight, self.child_value.bias, self.child_result.weight):
+            nn.init.zeros_(p)
 
         self.reader = nn.ModuleList(_layer(dim, heads, ff_mult) for _ in range(reader_layers))
         self.reader_move = nn.Sequential(nn.LayerNorm(dim), nn.Linear(dim, 1))
@@ -169,16 +201,28 @@ class ThinkNet(nn.Module):
         value = (lines.value.float() * sign * lines.valid)[..., None]
 
         move_tok = self._move_tokens(h_root, lines.root_move.clamp(min=0))  # (N, K, dim)
+        line = torch.arange(k, device=h_root.device)
         mem = (
             self.mem_encoding(enc)
             + self.mem_value(value)
             + self.mem_result(lines.result)
             + self.mem_ply(ply)[None, None]
-            + self.mem_line(torch.arange(k, device=h_root.device))[None, :, None]
+            + self.mem_line(line // lines.branch)[None, :, None]
+            + self.mem_branch(line % lines.branch)[None, :, None]
             + self.mem_move(move_tok)[:, :, None]
             + self.mem_type
         )
         return mem.view(n, k * d, -1)
+
+    def _children(self, idx: torch.Tensor, lines: Lines) -> torch.Tensor:
+        """(N, M, dim) the children's value and result, for the move tokens with policy indices idx."""
+        n = idx.shape[0]
+        slot = lines.child_slot
+        value = torch.zeros(n, POLICY_SIZE, device=idx.device)
+        result = torch.zeros(n, POLICY_SIZE, dtype=torch.long, device=idx.device)
+        value.scatter_(1, slot.clamp(min=0), lines.child_value.float() * (slot >= 0))
+        result.scatter_(1, slot.clamp(min=0), lines.child_result.long() * (slot >= 0))
+        return self.child_value(value.gather(1, idx)[..., None]) + self.child_result(result.gather(1, idx))
 
     def read(
         self,
@@ -191,8 +235,8 @@ class ThinkNet(nn.Module):
         """(prior policy logits, prior value logits, final policy logits, final value logits), policies
         (N, POLICY_SIZE) with non-legal moves at -inf, values (N, 3).
 
-        memory: "normal"; "none" drops every memory token; "shuffle" gives each root the lines of
-        another root (ablations). line_grad False encodes the line positions without gradients (the
+        memory: "normal"; "none" drops every memory token and the children; "shuffle" gives each root
+        the lines of another root (ablations). line_grad False encodes the line positions without gradients (the
         encoder then learns only from the root; saves memory)."""
         h, idx, pad, z0, prior_logits, prior_value = self._prior(x, legal)
         if memory == "shuffle":
@@ -200,8 +244,10 @@ class ThinkNet(nn.Module):
         elif memory not in ("normal", "none"):
             raise ValueError(f"unknown memory mode {memory!r}")
         n = x.shape[0]
-        tokens = [z0]
         m = idx.shape[1]
+        if memory != "none" and lines.child_slot is not None:
+            z0 = torch.cat([z0[:, :64], z0[:, 64:] + self._children(idx, lines)], dim=1)
+        tokens = [z0]
         masks = [pad.new_zeros(n, 64), pad]
         if memory != "none" and lines.valid.shape[1] * lines.valid.shape[2] > 0:
             tokens.append(self._memory(h, lines, line_grad))
@@ -218,6 +264,14 @@ class ThinkNet(nn.Module):
             self._scatter(idx, pad, final_logits),
             final_value,
         )
+
+    def load_state_dict(self, state, strict: bool = True, assign: bool = False):
+        """As nn.Module's, but a checkpoint from before the OPTIONAL_KEYS parameters loads without them."""
+        result = super().load_state_dict(state, strict=False, assign=assign)
+        missing = [k for k in result.missing_keys if not k.startswith(OPTIONAL_KEYS)]
+        if strict and (missing or result.unexpected_keys):
+            raise RuntimeError(f"ThinkNet state dict: missing {missing}, unexpected {result.unexpected_keys}")
+        return result
 
     def load_base(self, state: dict[str, torch.Tensor]) -> None:
         """Loads a LoopNet state dict into the prior network (strict but for a moves-left head, which

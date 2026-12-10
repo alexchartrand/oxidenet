@@ -170,10 +170,18 @@ locally with a tiny model, the rest on GPU.ai.
 - [x] **Self-amplification vs 1-ply target** (think-mix vs think-1ply-ctrl, results.md):
   mix helps a little on long mates (+9 points at mate in 7), but depth beyond D = 2 is
   still unused.
-- [ ] **Make depth pay.** Ideas: `--final-target budget` (no 1-ply half); a bigger K or
-  every legal move at ply 1 (mate in 1 caps at ~90% with K = 4); branch on the
-  defender's replies instead of its top-1 (the "Later" item); measure mate in 5 to 7
-  with `--positions 100`.
+- [ ] **Make depth pay.** Nothing rewards depth yet: the targets are 1-ply or the same reader
+  with a bigger budget. Built (not yet run on GPU.ai):
+  - `--final-target backup` (and `--value-target backup`): softmax over the lines' D-ply backup,
+    the value at each line's end (root's point of view, γ per ply, exact at an end), min over the
+    defender's branches; the 1-ply q for moves without lines (`targets.line_backup`).
+  - `--wide`: full width at ply 1, every legal move's child (value and result) is added to its move
+    token in the reader (removes the top-K cap on mate in 1).
+  - `--branch B`: each line splits on the defender's top-B replies at ply 2 (K × B lines).
+    The check (`uv run python -m oxidenet.sandbox.defense <gen.pt>`, results.md) says this is a
+    small lever: the prior's top reply is already the best one 88% of the time (97% in its top 2).
+  - [ ] Run from think-mix gen 20: `--final-target backup --value-target backup --wide` with
+    and without `--branch 2`, then the ablation with `--positions 100`, mate in 3 to 7.
 
 ### Step 3: warm start on full games
 

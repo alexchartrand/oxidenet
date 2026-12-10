@@ -42,6 +42,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--tablebases", default="output/tablebases")
     p.add_argument("--endgames", default=None, help="default: the run's")
     p.add_argument("--lines", type=int, default=None, help="K (default: the run's)")
+    p.add_argument("--branch", type=int, default=None, help="defender replies at ply 2 (default: the run's)")
     p.add_argument("--depths", default="0,1,2,4,8", help="comma-separated line depths D")
     p.add_argument("--memory", default="normal,none,shuffle", help="comma-separated memory modes")
     p.add_argument("--mate-in", default="1,2,3,4,5", help="comma-separated n (moves) for mate-in-n positions")
@@ -64,6 +65,8 @@ def main(argv: list[str] | None = None) -> None:
     endgames = (args.endgames or run["endgames"]).split(",")
     repetition = run.get("repetition", 2)
     lines = args.lines if args.lines is not None else model.lines
+    branch = args.branch if args.branch is not None else run.get("branch", 1)
+    wide = run.get("wide", False)
 
     rng = random.Random(12345)
     mate_in = [int(n) for n in args.mate_in.split(",")]
@@ -85,8 +88,8 @@ def main(argv: list[str] | None = None) -> None:
     rows = [evaluate("prior", policy_chooser(model, args.device))]
     for memory in args.memory.split(","):
         for depth in (int(d) for d in args.depths.split(",")):
-            chooser = thinker_chooser(model, lines, depth, repetition, memory, args.device)
-            rows.append(evaluate(f"K={lines} D={depth} {memory}", chooser))
+            chooser = thinker_chooser(model, lines, depth, repetition, memory, args.device, branch, wide)
+            rows.append(evaluate(f"K={lines} B={branch} D={depth} {memory}", chooser))
             print(_fmt(rows[-1]), flush=True)
 
     header = ["", *(f"mate in {n}" for n in mate_in), "mate rate", "excess"]

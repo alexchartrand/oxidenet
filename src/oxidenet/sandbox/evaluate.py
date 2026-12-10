@@ -86,14 +86,16 @@ def thinker_chooser(
     repetition: int = 2,
     memory: str = "normal",
     device: torch.device | str = "cpu",
+    branch: int = 1,
+    wide: bool = False,
 ) -> Chooser:
     """Plays a ThinkNet's top final-policy move after reading K = `lines` lines of D = `depth` plies
-    (default the model's). `memory` "none" / "shuffle" are the ablations (see `ThinkNet.read`; a
+    (default the model's), split on `branch` defender replies, with every child if `wide`. `memory` "none" / "shuffle" are the ablations (see `ThinkNet.read`; a
     shuffle needs at least two games left to swap lines between)."""
     from .thinker import think
 
     def choose(games: list[Game]) -> list[str]:
-        thought = think(model, games, lines, depth, repetition, device, memory)
+        thought = think(model, games, lines, depth, repetition, device, memory, branch, wide)
         return [g.legal_moves()[int(np.argmax(row))] for g, row in zip(games, thought.final_logits)]
 
     return choose

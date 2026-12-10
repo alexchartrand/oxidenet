@@ -11,7 +11,7 @@ import torch
 from oxidenet.game import NUM_PLANES
 
 from .actor import MAX_MOVES, Trajectory
-from .targets import lambda_returns, nstep_returns, policy_targets
+from .targets import lambda_returns, line_backup, nstep_returns, policy_targets
 
 
 FIELDS = (
@@ -28,6 +28,10 @@ FIELDS = (
     "line_result",
     "line_value",
     "budget_policy",
+    "child_value",
+    "child_result",
+    "backup_policy",
+    "backup_value",
 )
 
 
@@ -41,7 +45,10 @@ class Samples:
     uint8 (the binary planes bit-packed along the files), line_move (N, K) int16 policy index of each
     line's root move (-1: no line), line_valid (N, K, D) bool, line_result (N, K, D) int8 (see
     `thinker.LineArrays`), line_value (N, K, D) float16, and budget_policy (N, MAX_MOVES) float32, the bigger thinker's final policy
-    aligned with the slots (zeros if not recorded)."""
+    aligned with the slots (zeros if not recorded). Full width at ply 1 (width W = MAX_MOVES, else 0):
+    child_value (N, W) float16 and child_result (N, W) int8, aligned with the slots. The lines' D-ply
+    backup (`targets.line_backup`; the 1-ply values without lines): backup_policy (N, MAX_MOVES)
+    float32, softmax(q_backup / tau), and backup_value (N,) float32, max q_backup."""
 
     planes: np.ndarray
     slots: np.ndarray
@@ -56,6 +63,10 @@ class Samples:
     line_result: np.ndarray
     line_value: np.ndarray
     budget_policy: np.ndarray
+    child_value: np.ndarray
+    child_result: np.ndarray
+    backup_policy: np.ndarray
+    backup_value: np.ndarray
 
     def __len__(self) -> int:
         return len(self.value)
@@ -77,6 +88,10 @@ class Samples:
                 np.empty((0, 0, 0), np.int8),
                 np.empty((0, 0, 0), np.float16),
                 np.empty((0, MAX_MOVES), np.float32),
+                np.empty((0, 0), np.float16),
+                np.empty((0, 0), np.int8),
+                np.empty((0, MAX_MOVES), np.float32),
+                np.empty(0, np.float32),
             )
         return Samples(*(np.concatenate([getattr(p, f) for p in parts]) for f in FIELDS))
 
@@ -93,15 +108,25 @@ def make_samples(
     """One sample per position played. Value target:
     - "td": TD(lambda) along the game (`lam` 0: 1-step, 1: the discounted result),
     - "nstep": n-step TD along the game,
-    - "max": the 1-ply backup max_a q(a) over every legal move.
+    - "max": the 1-ply backup max_a q(a) over every legal move,
+    - "backup": max_a of the lines' D-ply backup (the 1-ply q for moves without lines; "max" without lines).
     Policy target: softmax(q / tau) over every legal move. Policy-gradient advantage: the one-step
     q(move) - V(s), i.e. -gamma * V(s') (exact at a game end) minus the actor's V(s)."""
     parts = []
     for traj in trajs:
         if not traj.positions:
             continue
+        T = len(traj.positions)
+        backup_q = [
+            line_backup(p.q, p.slots, p.lines.root_move, p.lines.valid, p.lines.value, gamma)
+            if p.lines is not None
+            else p.q
+            for p in traj.positions
+        ]
         values = np.array([p.value for p in traj.positions], dtype=np.float32)
-        if value_target == "td":
+        if value_target == "backup":
+            v = np.array([q.max() for q in backup_q], dtype=np.float32)
+        elif value_target == "td":
             v = lambda_returns(values, traj.end_value, gamma, lam)
         elif value_target == "nstep":
             v = nstep_returns(values, traj.end_value, gamma, nstep)
@@ -109,11 +134,12 @@ def make_samples(
             v = np.array([p.q.max() for p in traj.positions], dtype=np.float32)
         else:
             raise ValueError(f"unknown value target {value_target!r}")
-        T = len(values)
         policy = np.zeros((T, MAX_MOVES), np.float32)
         budget = np.zeros((T, MAX_MOVES), np.float32)
+        backup = np.zeros((T, MAX_MOVES), np.float32)
         for row, p in enumerate(traj.positions):
             policy[row, : len(p.q)] = policy_targets(p.q, tau)
+            backup[row, : len(p.q)] = policy_targets(backup_q[row], tau)
             if p.budget_policy is not None:
                 budget[row, : len(p.budget_policy)] = p.budget_policy
         if traj.positions[0].lines is not None:
@@ -129,6 +155,11 @@ def make_samples(
             line_valid = np.zeros((T, 0, 0), bool)
             line_result = np.zeros((T, 0, 0), np.int8)
             line_value = np.zeros((T, 0, 0), np.float16)
+        if traj.positions[0].lines is not None and traj.positions[0].lines.child_slot is not None:
+            child_value = np.stack([p.lines.child_value for p in traj.positions]).astype(np.float16)
+            child_result = np.stack([p.lines.child_result for p in traj.positions]).astype(np.int8)
+        else:
+            child_value, child_result = np.zeros((T, 0), np.float16), np.zeros((T, 0), np.int8)
         parts.append(
             Samples(
                 planes=np.stack([p.planes for p in traj.positions]),
@@ -144,6 +175,10 @@ def make_samples(
                 line_result=line_result,
                 line_value=line_value,
                 budget_policy=budget,
+                child_value=child_value,
+                child_result=child_result,
+                backup_policy=backup,
+                backup_value=np.array([q.max() for q in backup_q], dtype=np.float32),
             )
         )
     return Samples.concat(parts)
@@ -188,4 +223,8 @@ class ReplayBuffer:
             "line_result": torch.from_numpy(data.line_result[i].astype(np.int64)),
             "line_value": torch.from_numpy(data.line_value[i].astype(np.float32)),
             "budget_policy": torch.from_numpy(data.budget_policy[i]),
+            "child_value": torch.from_numpy(data.child_value[i].astype(np.float32)),
+            "child_result": torch.from_numpy(data.child_result[i].astype(np.int64)),
+            "backup_policy": torch.from_numpy(data.backup_policy[i]),
+            "backup_value": torch.from_numpy(data.backup_value[i]),
         }
