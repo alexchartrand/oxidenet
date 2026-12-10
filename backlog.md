@@ -145,14 +145,32 @@ locally with a tiny model, the rest on GPU.ai.
 
 ### Step 2: ThinkNet v1 (sandbox first)
 
-- [ ] **Model** (`oxidenet.models.thinknet`): encoder (LoopNet's square transformer),
+- [x] **Model** (`oxidenet.models.thinknet`): encoder (LoopNet's square transformer),
   K root lines of depth D following the policy, memory tokens (pooled encoding, value,
   terminal flag, ply and line embeddings), reader transformer → final policy and
-  value. Lines advance in parallel, one batched encoder call per ply.
-- [ ] **Self-amplification targets:** final policy against a bigger budget (2K, 2D)
-  and/or the 1-ply lookahead; prior distilled from the final policy.
-- [ ] **Option to encode rollout positions under `no_grad`** (memory saving).
+  value. Lines advance in parallel, one batched encoder call per ply
+  (`oxidenet.sandbox.thinker`). The prior is a LoopNet run for `--prior-iterations`
+  (0 = bilinear prior; a LoopNet warm start needs the iterations it was trained with:
+  ft-1ply's iteration-0 value only reaches 12% lookahead mate vs 73% at 1). A line
+  position's value comes from the rollout's network call and is stored with the
+  lines (data, like the moves); the pooled encoding is recomputed with gradients.
+  The reader starts as the identity on the prior (zero-initialised move head).
+  `uv run python -m oxidenet.sandbox --model thinknet --act thinker --lines 4 --line-depth 4`.
+- [x] **Self-amplification targets:** `--final-target 1ply|budget|mix` (budget: the
+  thinker with `--budget-scale` × K and × D at the same root, recorded in self-play);
+  prior distilled from the reader's final policy, detached (`--prior-target final`, or
+  `1ply`). Both values trained on the value target.
+- [x] **Option to encode rollout positions under `no_grad`** (`--no-line-grad`;
+  2.3× faster training step on CPU at batch 128, K = D = 4).
 - [ ] **Ablation:** shuffled / zeroed memory must hurt. Mate-in-n solved vs D.
+  Tools done: every generation logs `thinker/` and `thinker_nomem/` mate tests;
+  `uv run python -m oxidenet.sandbox.ablation <gen.pt> --depths 0,1,2,4,8` gives
+  mate-in-n solved (within the DTM vs a perfect defender) per D and memory mode
+  (normal / none / shuffle). Still to do: a real run, results in results.md. A 3-gen
+  smoke run warm-started from ft-1ply (64 games, 100 steps) didn't use the lines yet
+  (thinker 23% vs no memory 27%); acting with the thinker plays like the prior, so
+  self-play mates dropped (16% to 8%): maybe act with `--act lookahead` while the
+  reader learns.
 
 ### Step 3: warm start on full games
 

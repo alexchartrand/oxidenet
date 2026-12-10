@@ -2,6 +2,8 @@
 
 A tiny network learns to mate in KRK, KQK and KRRK from zero by self-play, with TD value targets and
 a 1-ply policy-improvement target, measured against the DTM tablebases after every generation.
+Step 2: the same loop with a ThinkNet (`--model thinknet --act thinker`), which reads K lines of depth
+D played on the board (`thinker`); `ablation` checks that it uses them.
 
     uv run python -m oxidenet.sandbox --generations 20
 
@@ -12,15 +14,18 @@ in n plies is then worth gamma^n (see `exact_value`).
 
 from .actor import Position, Trajectory, expand, play_games, run_net
 from .buffer import ReplayBuffer, Samples, make_samples
-from .evaluate import mate_test, value_metrics
+from .evaluate import mate_test, thinker_chooser, value_metrics
 from .positions import ENDGAMES, exact_value, random_positions
 from .targets import lambda_returns, nstep_returns, policy_targets
+from .thinker import LineArrays, Thought, play_lines, think
 
 __all__ = [
     "ENDGAMES",
+    "LineArrays",
     "Position",
     "ReplayBuffer",
     "Samples",
+    "Thought",
     "Trajectory",
     "exact_value",
     "expand",
@@ -28,9 +33,12 @@ __all__ = [
     "make_samples",
     "mate_test",
     "nstep_returns",
+    "play_lines",
     "play_games",
     "policy_targets",
     "random_positions",
+    "think",
+    "thinker_chooser",
     "run_net",
     "value_metrics",
 ]

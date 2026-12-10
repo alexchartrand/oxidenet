@@ -79,6 +79,26 @@ def lookahead_chooser(
     return choose
 
 
+def thinker_chooser(
+    model: torch.nn.Module,
+    lines: int | None = None,
+    depth: int | None = None,
+    repetition: int = 2,
+    memory: str = "normal",
+    device: torch.device | str = "cpu",
+) -> Chooser:
+    """Plays a ThinkNet's top final-policy move after reading K = `lines` lines of D = `depth` plies
+    (default the model's). `memory` "none" / "shuffle" are the ablations (see `ThinkNet.read`; a
+    shuffle needs at least two games left to swap lines between)."""
+    from .thinker import think
+
+    def choose(games: list[Game]) -> list[str]:
+        thought = think(model, games, lines, depth, repetition, device, memory)
+        return [g.legal_moves()[int(np.argmax(row))] for g, row in zip(games, thought.final_logits)]
+
+    return choose
+
+
 def mate_test(
     choose: Chooser,
     tb: Tablebase,

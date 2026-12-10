@@ -1,0 +1,230 @@
+"""ThinkNet v1: a policy / value network that reads lines played on the real board (brain.md,
+"ThinkNet: thinking on the board").
+
+    root position ── LoopNet (square transformer, `prior_iterations` looped) ──┬─ prior policy, prior value
+                                                                              └─ root square + legal-move tokens
+    K root lines of depth D (played outside the network, with the rules, following the prior):
+        one memory token per (line i, ply j) = pooled encoding of the position (square transformer)
+            + its prior value from the rollout (root's point of view; exact if the line ended there)
+            + result embedding + ply embedding + line embedding + root move i's token
+    reader transformer over [root squares, root legal moves, memory] ── final policy, final value
+
+The network never plays moves itself: `forward(x, legal)` is the prior alone (so code written for
+LoopNet, such as the sandbox's 1-ply expansion, uses it unchanged) and `read(x, legal, lines)` runs the
+reader on lines that the caller played (see `oxidenet.sandbox.thinker`). Playing a move isn't
+differentiable; the lines and their values are data, the reader and the memory tokens are trained end
+to end.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import torch
+import torch.nn as nn
+import torch.optim as optim
+
+from oxidenet.game import POLICY_SIZE
+
+from .loopnet import LoopNet, _layer
+NONE, ROOT_WINS, DRAWN, ROOT_LOSES = 0, 1, 2, 3
+"""Line results, from the root side to move's point of view: the line goes on, or ended by the rules there."""
+
+
+@dataclass
+class Lines:
+    """K lines of up to D plies from each of N roots. Ply j (0-based) is the position after j + 1 moves:
+    the root move, then the policy's moves.
+
+    planes: (N, K, D, NUM_PLANES, 8, 8) the line positions (any dtype; read as float).
+    root_move: (N, K) long, policy index of line i's root move (relative to the root side), -1: no line.
+    valid: (N, K, D) bool, the line reaches this ply.
+    result: (N, K, D) long, NONE or the exact result (ROOT_WINS / DRAWN / ROOT_LOSES) if the line ended
+        by the rules at this ply (the last valid ply of the line).
+    value: (N, K, D) float, the position's value for its side to move (the prior's expected score, or
+        the exact -1 / 0 at an end), as the rollout saw it."""
+
+    planes: torch.Tensor
+    root_move: torch.Tensor
+    valid: torch.Tensor
+    result: torch.Tensor
+    value: torch.Tensor
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        return self.valid.shape[1], self.valid.shape[2]
+
+    def to(self, device: torch.device | str) -> Lines:
+        return Lines(*(t.to(device) for t in (self.planes, self.root_move, self.valid, self.result, self.value)))
+
+    def shuffled(self) -> Lines:
+        """Every root gets the lines of the next root in the batch (keeping its own root moves): the
+        ablation that checks the reader uses what the lines found."""
+        roll = lambda t: t.roll(1, dims=0)  # noqa: E731
+        return Lines(roll(self.planes), self.root_move, roll(self.valid), roll(self.result), roll(self.value))
+
+
+class ThinkNet(nn.Module):
+    """Prior network (a LoopNet run for `prior_iterations`) plus a reader over K x D line positions."""
+
+    def __init__(
+        self,
+        dim: int = 256,
+        heads: int = 8,
+        enc_layers: int = 6,
+        reader_layers: int = 2,
+        lines: int = 4,
+        depth: int = 4,
+        loop_layers: int = 0,
+        prior_iterations: int = 0,
+        ff_mult: int = 2,
+        max_lines: int = 64,
+        max_depth: int = 64,
+    ) -> None:
+        super().__init__()
+        self.lines = lines
+        """Default number of root lines K (play and self-play; the reader accepts any K <= max_lines)."""
+        self.depth = depth
+        """Default line depth D (any D <= max_depth)."""
+        self.prior_iterations = prior_iterations
+        """Iterations of the base LoopNet's looped block in the prior (0: the bilinear prior and the
+        square tokens alone). A warm start from a LoopNet uses the iterations it plays with."""
+        self.base = LoopNet(dim=dim, heads=heads, enc_layers=enc_layers, loop_layers=loop_layers, iterations=1)
+
+        self.mem_encoding = nn.Linear(dim, dim)
+        self.mem_value = nn.Linear(1, dim)
+        self.mem_result = nn.Embedding(4, dim)
+        self.mem_ply = nn.Embedding(max_depth, dim)
+        self.mem_line = nn.Embedding(max_lines, dim)
+        self.mem_move = nn.Linear(dim, dim, bias=False)
+        self.mem_type = nn.Parameter(torch.randn(dim) * 0.02)
+
+        self.reader = nn.ModuleList(_layer(dim, heads, ff_mult) for _ in range(reader_layers))
+        self.reader_move = nn.Sequential(nn.LayerNorm(dim), nn.Linear(dim, 1))
+        self.reader_value = nn.Sequential(nn.LayerNorm(dim), nn.Linear(dim, dim), nn.GELU(), nn.Linear(dim, 3))
+        # The reader starts as the identity on the prior: zero corrections to the policy.
+        nn.init.zeros_(self.reader_move[1].weight)
+        nn.init.zeros_(self.reader_move[1].bias)
+
+    # Prior (LoopNet's forward in eval mode, at `prior_iterations`).
+
+    def _move_tokens(self, h: torch.Tensor, idx: torch.Tensor) -> torch.Tensor:
+        """(N, M, dim) tokens of the moves with policy indices idx (N, M), from the square tokens h."""
+        b = self.base
+        rows = torch.arange(h.shape[0], device=h.device)[:, None]
+        return (
+            b.move_from(h[rows, b.move_from_sq[idx]])
+            + b.move_to(h[rows, b.move_to_sq[idx]])
+            + b.promo_embed(b.move_promo[idx])
+        )
+
+    def _prior(self, x: torch.Tensor, legal: torch.Tensor):
+        """Square tokens h (encoder output), padded legal moves idx (N, M) and pad mask, the prior's
+        final state z (N, 64 + M, dim), per-move prior logits (N, M) and value logits (N, 3).
+        Same computation as `LoopNet.refine` for its last iteration."""
+        b = self.base
+        h = b.squares(x)
+        counts = legal.sum(1)
+        m = max(int(counts.max()), 1)
+        idx = legal.float().topk(m, dim=1, sorted=False).indices
+        pad = torch.arange(m, device=x.device) >= counts[:, None]
+        s0 = torch.cat([h + b.token_type[0], self._move_tokens(h, idx) + b.token_type[1]], dim=1)
+        key_pad = torch.cat([pad.new_zeros(x.shape[0], 64), pad], dim=1)
+        z = s0
+        for _ in range(self.prior_iterations):
+            z = b.recall(torch.cat([b.state_norm(z), s0], dim=-1))
+            for layer in b.loop:
+                z = layer(z, src_key_padding_mask=key_pad)
+        logits = b.prior(h).gather(1, idx) + b.move_head(z[:, 64:]).squeeze(-1)
+        return h, idx, pad, z, logits, b.value_head(z[:, :64].mean(1))
+
+    @staticmethod
+    def _scatter(idx: torch.Tensor, pad: torch.Tensor, move_logits: torch.Tensor) -> torch.Tensor:
+        policy = torch.full((idx.shape[0], POLICY_SIZE), float("-inf"), device=idx.device)
+        return policy.scatter_(1, idx, move_logits.float().masked_fill(pad, float("-inf")))
+
+    def forward(self, x: torch.Tensor, legal: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, None]:
+        """The prior: (policy logits (N, POLICY_SIZE), non-legal at -inf; value logits (N, 3); None for the
+        moves-left head LoopNet may have). Same in training and eval mode."""
+        _, idx, pad, _, logits, value = self._prior(x, legal)
+        return self._scatter(idx, pad, logits), value, None
+
+    # Reader.
+
+    def _memory(self, h_root: torch.Tensor, lines: Lines, grad: bool) -> torch.Tensor:
+        """(N, K * D, dim) memory tokens."""
+        n, k, d = lines.valid.shape
+        planes = lines.planes.reshape(n * k * d, *lines.planes.shape[3:])
+        flat_valid = lines.valid.reshape(-1)
+        enc = torch.zeros(n * k * d, h_root.shape[-1], device=h_root.device)
+        if flat_valid.any():
+            with torch.set_grad_enabled(grad and torch.is_grad_enabled()):
+                pooled = self.base.squares(planes[flat_valid].float()).mean(1)
+            enc = enc.index_put((flat_valid.nonzero().squeeze(1),), pooled.to(enc.dtype))
+        enc = enc.view(n, k, d, -1)
+
+        # Root point of view: the opponent is to move at even plies (after 1, 3, ... moves).
+        ply = torch.arange(d, device=h_root.device)
+        sign = torch.where(ply % 2 == 0, -1.0, 1.0)
+        value = (lines.value.float() * sign * lines.valid)[..., None]
+
+        move_tok = self._move_tokens(h_root, lines.root_move.clamp(min=0))  # (N, K, dim)
+        mem = (
+            self.mem_encoding(enc)
+            + self.mem_value(value)
+            + self.mem_result(lines.result)
+            + self.mem_ply(ply)[None, None]
+            + self.mem_line(torch.arange(k, device=h_root.device))[None, :, None]
+            + self.mem_move(move_tok)[:, :, None]
+            + self.mem_type
+        )
+        return mem.view(n, k * d, -1)
+
+    def read(
+        self,
+        x: torch.Tensor,
+        legal: torch.Tensor,
+        lines: Lines,
+        memory: str = "normal",
+        line_grad: bool = True,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """(prior policy logits, prior value logits, final policy logits, final value logits), policies
+        (N, POLICY_SIZE) with non-legal moves at -inf, values (N, 3).
+
+        memory: "normal"; "none" drops every memory token; "shuffle" gives each root the lines of
+        another root (ablations). line_grad False encodes the line positions without gradients (the
+        encoder then learns only from the root; saves memory)."""
+        h, idx, pad, z0, prior_logits, prior_value = self._prior(x, legal)
+        if memory == "shuffle":
+            lines = lines.shuffled()
+        elif memory not in ("normal", "none"):
+            raise ValueError(f"unknown memory mode {memory!r}")
+        n = x.shape[0]
+        tokens = [z0]
+        m = idx.shape[1]
+        masks = [pad.new_zeros(n, 64), pad]
+        if memory != "none" and lines.valid.shape[1] * lines.valid.shape[2] > 0:
+            tokens.append(self._memory(h, lines, line_grad))
+            masks.append(~lines.valid.reshape(n, -1))
+        z = torch.cat(tokens, dim=1)
+        key_pad = torch.cat(masks, dim=1)
+        for layer in self.reader:
+            z = layer(z, src_key_padding_mask=key_pad)
+        final_logits = prior_logits + self.reader_move(z[:, 64 : 64 + m]).squeeze(-1)
+        final_value = self.reader_value(z[:, :64].mean(1))
+        return (
+            self._scatter(idx, pad, prior_logits),
+            prior_value,
+            self._scatter(idx, pad, final_logits),
+            final_value,
+        )
+
+    def load_base(self, state: dict[str, torch.Tensor]) -> None:
+        """Loads a LoopNet state dict into the prior network (strict but for a moves-left head, which
+        ThinkNet doesn't use)."""
+        state = {k: v for k, v in state.items() if not k.startswith("moves_left_head.")}
+        self.base.load_state_dict(state)
+
+    def getOptimizer(self, lr: float | None = None) -> optim.Optimizer:
+        """AdamW at peak learning rate `lr` (default 5e-4)."""
+        return optim.AdamW(self.parameters(), lr=5e-4 if lr is None else lr, weight_decay=0.01)

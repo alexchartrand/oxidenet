@@ -14,7 +14,21 @@ from .actor import MAX_MOVES, Trajectory
 from .targets import lambda_returns, nstep_returns, policy_targets
 
 
-FIELDS = ("planes", "slots", "policy", "value", "move", "advantage", "behavior_prob")
+FIELDS = (
+    "planes",
+    "slots",
+    "policy",
+    "value",
+    "move",
+    "advantage",
+    "behavior_prob",
+    "line_planes",
+    "line_move",
+    "line_valid",
+    "line_result",
+    "line_value",
+    "budget_policy",
+)
 
 
 @dataclass
@@ -22,7 +36,12 @@ class Samples:
     """Training samples: planes (N, NUM_PLANES, 8, 8) uint8, slots (N, MAX_MOVES) int16 policy indices
     (-1 padding), policy (N, MAX_MOVES) float32 targets aligned with the slots, value (N,) float32 target.
     For the policy gradient: move (N,) int16 slot of the move played, advantage (N,) float32
-    q(move) - V(s), behavior_prob (N,) float32 probability the actor gave the move played."""
+    q(move) - V(s), behavior_prob (N,) float32 probability the actor gave the move played.
+    For ThinkNet's reader (K = D = 0 otherwise): the root's lines, line_planes (N, K, D, NUM_PLANES, 8, 1)
+    uint8 (the binary planes bit-packed along the files), line_move (N, K) int16 policy index of each
+    line's root move (-1: no line), line_valid (N, K, D) bool, line_result (N, K, D) int8 (see
+    `thinker.LineArrays`), line_value (N, K, D) float16, and budget_policy (N, MAX_MOVES) float32, the bigger thinker's final policy
+    aligned with the slots (zeros if not recorded)."""
 
     planes: np.ndarray
     slots: np.ndarray
@@ -31,6 +50,12 @@ class Samples:
     move: np.ndarray
     advantage: np.ndarray
     behavior_prob: np.ndarray
+    line_planes: np.ndarray
+    line_move: np.ndarray
+    line_valid: np.ndarray
+    line_result: np.ndarray
+    line_value: np.ndarray
+    budget_policy: np.ndarray
 
     def __len__(self) -> int:
         return len(self.value)
@@ -46,6 +71,12 @@ class Samples:
                 np.empty(0, np.int16),
                 np.empty(0, np.float32),
                 np.empty(0, np.float32),
+                np.empty((0, 0, 0, NUM_PLANES, 8, 1), np.uint8),
+                np.empty((0, 0), np.int16),
+                np.empty((0, 0, 0), bool),
+                np.empty((0, 0, 0), np.int8),
+                np.empty((0, 0, 0), np.float16),
+                np.empty((0, MAX_MOVES), np.float32),
             )
         return Samples(*(np.concatenate([getattr(p, f) for p in parts]) for f in FIELDS))
 
@@ -78,9 +109,26 @@ def make_samples(
             v = np.array([p.q.max() for p in traj.positions], dtype=np.float32)
         else:
             raise ValueError(f"unknown value target {value_target!r}")
-        policy = np.zeros((len(values), MAX_MOVES), np.float32)
+        T = len(values)
+        policy = np.zeros((T, MAX_MOVES), np.float32)
+        budget = np.zeros((T, MAX_MOVES), np.float32)
         for row, p in enumerate(traj.positions):
             policy[row, : len(p.q)] = policy_targets(p.q, tau)
+            if p.budget_policy is not None:
+                budget[row, : len(p.budget_policy)] = p.budget_policy
+        if traj.positions[0].lines is not None:
+            lines = [p.lines for p in traj.positions]
+            line_planes = np.packbits(np.stack([ln.planes for ln in lines]), axis=-1)
+            line_move = np.stack([ln.root_move for ln in lines]).astype(np.int16)
+            line_valid = np.stack([ln.valid for ln in lines])
+            line_result = np.stack([ln.result for ln in lines])
+            line_value = np.stack([ln.value for ln in lines]).astype(np.float16)
+        else:
+            line_planes = np.zeros((T, 0, 0, NUM_PLANES, 8, 1), np.uint8)
+            line_move = np.zeros((T, 0), np.int16)
+            line_valid = np.zeros((T, 0, 0), bool)
+            line_result = np.zeros((T, 0, 0), np.int8)
+            line_value = np.zeros((T, 0, 0), np.float16)
         parts.append(
             Samples(
                 planes=np.stack([p.planes for p in traj.positions]),
@@ -90,6 +138,12 @@ def make_samples(
                 move=np.array([p.move for p in traj.positions], dtype=np.int16),
                 advantage=np.array([p.q[p.move] - p.value for p in traj.positions], dtype=np.float32),
                 behavior_prob=np.array([p.behavior_prob for p in traj.positions], dtype=np.float32),
+                line_planes=line_planes,
+                line_move=line_move,
+                line_valid=line_valid,
+                line_result=line_result,
+                line_value=line_value,
+                budget_policy=budget,
             )
         )
     return Samples.concat(parts)
@@ -128,4 +182,10 @@ class ReplayBuffer:
             "move": torch.from_numpy(data.move[i].astype(np.int64)),
             "advantage": torch.from_numpy(data.advantage[i]),
             "behavior_prob": torch.from_numpy(data.behavior_prob[i]),
+            "line_planes": torch.from_numpy(np.unpackbits(data.line_planes[i], axis=-1)),
+            "line_move": torch.from_numpy(data.line_move[i].astype(np.int64)),
+            "line_valid": torch.from_numpy(data.line_valid[i]),
+            "line_result": torch.from_numpy(data.line_result[i].astype(np.int64)),
+            "line_value": torch.from_numpy(data.line_value[i].astype(np.float32)),
+            "budget_policy": torch.from_numpy(data.budget_policy[i]),
         }

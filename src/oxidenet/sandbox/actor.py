@@ -169,6 +169,10 @@ class Position:
     """Index of the move played in the slots."""
     behavior_prob: float = 1.0
     """Probability the acting distribution gave the move played (1 at temperature 0)."""
+    lines: object = None
+    """ThinkNet: the root's lines (a `thinker.LineArrays` for this position alone), else None."""
+    budget_policy: np.ndarray | None = None
+    """ThinkNet: the final policy (n_moves,) of the thinker with the bigger budget, if requested."""
 
 
 @dataclass
@@ -204,15 +208,26 @@ def play_games(
     max_plies: int = 100,
     rng: random.Random | None = None,
     device: torch.device | str = "cpu",
+    think: tuple[int, int] | None = None,
+    budget: tuple[int, int] | None = None,
 ) -> list[Trajectory]:
     """Self-play games from (endgame, FEN) start positions, all advanced together.
 
-    Moves are sampled from the network's policy at `temperature` (`act="prior"`) or from the 1-ply
-    lookahead distribution softmax(q / tau) at `temperature` (`act="lookahead"`); temperature 0 plays
-    the most likely move. A game ends at an exact end (see `terminal_value`, with draws on the
-    `repetition`-th occurrence of a position), or is truncated at `max_plies` or the 50-move rule."""
+    Moves are sampled from the network's policy at `temperature` (`act="prior"`), from the 1-ply
+    lookahead distribution softmax(q / tau) at `temperature` (`act="lookahead"`) or from a ThinkNet's
+    final policy (`act="thinker"`); temperature 0 plays the most likely move. A game ends at an exact
+    end (see `terminal_value`, with draws on the `repetition`-th occurrence of a position), or is
+    truncated at `max_plies` or the 50-move rule.
+
+    ThinkNet: `think` = (K, D) plays and reads K lines of depth D at every position and stores the lines
+    with it (needed to train the reader); `budget` = (K', D') also stores the final policy of a thinker
+    with that bigger budget (a training target)."""
     rng = rng or random.Random()
     model.eval()
+    if act == "thinker" and think is None:
+        raise ValueError("act='thinker' needs think=(lines, depth)")
+    if think is not None or budget is not None:
+        from .thinker import think as run_thinker
     games = [Game(fen) for _, fen in starts]
     trajs = [Trajectory(start_fen=fen, endgame=eg) for eg, fen in starts]
 
@@ -222,15 +237,20 @@ def play_games(
 
     active = list(range(len(games)))
     while active:
-        expansions = expand(model, [games[i] for i in active], gamma, repetition, device)
+        active_games = [games[i] for i in active]
+        expansions = expand(model, active_games, gamma, repetition, device)
+        thought = run_thinker(model, active_games, *think, repetition, device) if think else None
+        big = run_thinker(model, active_games, *budget, repetition, device) if budget else None
         still = []
-        for i, e in zip(active, expansions):
+        for row, (i, e) in enumerate(zip(active, expansions)):
             game, traj = games[i], trajs[i]
             n = len(e.moves)
             if act == "prior":
                 scores = root_logits[i][:n]
             elif act == "lookahead":
                 scores = e.q / tau
+            elif act == "thinker":
+                scores = thought.final_logits[row][:n]
             else:
                 raise ValueError(f"unknown act {act!r}")
             if temperature <= 0:
@@ -248,6 +268,10 @@ def play_games(
                     value=float(root_values[i]),
                     move=choice,
                     behavior_prob=prob,
+                    lines=thought.lines[row] if thought else None,
+                    budget_policy=_softmax(big.final_logits[row][:n].astype(np.float64)).astype(np.float32)
+                    if big
+                    else None,
                 )
             )
             game.make_move(e.moves[choice])

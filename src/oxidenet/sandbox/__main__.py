@@ -28,12 +28,13 @@ import numpy as np
 import torch
 
 from oxidenet._core import Tablebase
-from oxidenet.models import WIN, DRAW, LOSS, build_model
+from oxidenet.models import DRAW, LOSS, WIN, Lines, ThinkNet, build_model
 
-from .actor import net_outputs, play_games
+from .actor import dense_legal, net_outputs, play_games
 from .buffer import ReplayBuffer, make_samples
-from .evaluate import lookahead_chooser, mate_test, policy_chooser, value_metrics
+from .evaluate import lookahead_chooser, mate_test, policy_chooser, thinker_chooser, value_metrics
 from .positions import ENDGAMES, random_positions
+from .thinker import per_slot
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -46,7 +47,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--seed", type=int, default=0)
 
     m = p.add_argument_group("model")
-    m.add_argument("--model", choices=["mlp", "loopnet"], default="loopnet")
+    m.add_argument("--model", choices=["mlp", "loopnet", "thinknet"], default="loopnet")
     m.add_argument("--dim", type=int, default=64)
     m.add_argument("--heads", type=int, default=4)
     m.add_argument("--enc-layers", type=int, default=2)
@@ -54,12 +55,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     m.add_argument("--iterations", type=int, default=1)
     m.add_argument("--hidden", type=int, default=256, help="MLP width")
     m.add_argument("--depth", type=int, default=2, help="MLP hidden layers")
+    m.add_argument("--lines", type=int, default=4, help="ThinkNet: root lines K")
+    m.add_argument("--line-depth", type=int, default=4, help="ThinkNet: plies per line D")
+    m.add_argument("--reader-layers", type=int, default=2, help="ThinkNet: reader transformer layers")
+    m.add_argument(
+        "--prior-iterations",
+        type=int,
+        default=0,
+        help="ThinkNet: iterations of the LoopNet looped block in the prior (a LoopNet warm start: the ones it plays with)",
+    )
 
     s = p.add_argument_group("self-play")
     s.add_argument("--generations", type=int, default=20)
     s.add_argument("--games", type=int, default=256, help="games per generation, all played in parallel")
     s.add_argument("--gamma", type=float, default=0.97, help="discount per ply")
-    s.add_argument("--act", choices=["prior", "lookahead"], default="lookahead", help="distribution moves are sampled from")
+    s.add_argument(
+        "--act",
+        choices=["prior", "lookahead", "thinker"],
+        default="lookahead",
+        help="distribution moves are sampled from (thinker: a ThinkNet's final policy)",
+    )
     s.add_argument("--temperature", type=float, default=1.0)
     s.add_argument("--tau", type=float, default=0.02, help="softmax(q / tau) for the policy target and act=lookahead")
     s.add_argument("--repetition", type=int, default=2, help="a position seen this many times is a draw")
@@ -90,6 +105,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     t.add_argument("--entropy-weight", type=float, default=0.01, help="pg: entropy bonus on the policy")
     t.add_argument(
         "--is-clip", type=float, default=2.0, help="pg: cap on the importance weight pi(move) / behavior prob"
+    )
+
+    k = p.add_argument_group("ThinkNet training")
+    k.add_argument(
+        "--final-target",
+        choices=["1ply", "budget", "mix"],
+        default="1ply",
+        help="final policy target: the 1-ply softmax(q / tau), the thinker with a bigger budget, or their average",
+    )
+    k.add_argument("--budget-scale", type=int, default=2, help="the bigger budget: K and D times this")
+    k.add_argument(
+        "--prior-target",
+        choices=["final", "1ply"],
+        default="final",
+        help="prior policy target: the reader's final policy (detached; the prior distills the thinker) or the 1-ply target",
+    )
+    k.add_argument(
+        "--no-line-grad",
+        dest="line_grad",
+        action="store_false",
+        help="encode the line positions without gradients (memory saving; the encoder learns from the root only)",
     )
 
     e = p.add_argument_group("evaluation")
@@ -135,11 +171,65 @@ def losses(
     else:
         raise ValueError(f"unknown policy loss {policy_loss!r}")
 
-    t = batch["value"].to(device)
-    wdl = torch.zeros(len(t), 3, device=device)
-    wdl[:, WIN], wdl[:, LOSS], wdl[:, DRAW] = t.clamp(min=0), (-t).clamp(min=0), 1 - t.abs()
+    wdl = value_wdl(batch["value"].to(device))
     v_loss = -(wdl * torch.log_softmax(value.float(), dim=-1)).sum(-1).mean()
     return p_loss, v_loss
+
+
+def thinker_losses(
+    model: ThinkNet,
+    batch: dict[str, torch.Tensor],
+    device: torch.device | str,
+    *,
+    final_target: str = "1ply",
+    prior_target: str = "final",
+    line_grad: bool = True,
+) -> dict[str, torch.Tensor]:
+    """ThinkNet's losses, each a cross-entropy: "final_policy" against the 1-ply target, the bigger
+    thinker's policy or their average (`final_target`); "prior_policy" against the reader's final policy,
+    detached, or the 1-ply target (`prior_target`); "final_value" and "prior_value" against the soft WDL
+    of the value targets (see `losses`)."""
+    slots = batch["slots"].to(device)
+    lines = Lines(
+        batch["line_planes"], batch["line_move"], batch["line_valid"], batch["line_result"], batch["line_value"]
+    ).to(device)
+    prior, prior_v, final, final_v = model.read(
+        batch["planes"].to(device).float(), dense_legal(slots), lines, line_grad=line_grad
+    )
+    legal = slots >= 0
+    logp_prior = torch.where(legal, torch.log_softmax(per_slot(prior, slots).float(), -1), 0.0)
+    logp_final = torch.where(legal, torch.log_softmax(per_slot(final, slots).float(), -1), 0.0)
+
+    one_ply = batch["policy"].to(device)
+    if final_target == "1ply":
+        target = one_ply
+    elif final_target == "budget":
+        target = batch["budget_policy"].to(device)
+    elif final_target == "mix":
+        target = 0.5 * (one_ply + batch["budget_policy"].to(device))
+    else:
+        raise ValueError(f"unknown final target {final_target!r}")
+    if prior_target == "final":
+        p_target = logp_final.detach().exp()
+    elif prior_target == "1ply":
+        p_target = one_ply
+    else:
+        raise ValueError(f"unknown prior target {prior_target!r}")
+
+    wdl = value_wdl(batch["value"].to(device))
+    return {
+        "final_policy": -(target * logp_final).sum(-1).mean(),
+        "prior_policy": -(p_target * logp_prior).sum(-1).mean(),
+        "final_value": -(wdl * torch.log_softmax(final_v.float(), -1)).sum(-1).mean(),
+        "prior_value": -(wdl * torch.log_softmax(prior_v.float(), -1)).sum(-1).mean(),
+    }
+
+
+def value_wdl(t: torch.Tensor) -> torch.Tensor:
+    """(N, 3) soft WDL of scalar value targets t: win max(t, 0), loss max(-t, 0), draw 1 - |t|."""
+    wdl = torch.zeros(len(t), 3, device=t.device)
+    wdl[:, WIN], wdl[:, LOSS], wdl[:, DRAW] = t.clamp(min=0), (-t).clamp(min=0), 1 - t.abs()
+    return wdl
 
 
 def selfplay_stats(trajs: list) -> dict[str, float]:
@@ -170,8 +260,15 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(f"no tablebase for {missing} in {args.tablebases}")
 
     model = build_model(config).to(args.device)
+    thinknet = isinstance(model, ThinkNet)
+    if args.act == "thinker" and not thinknet:
+        raise SystemExit("--act thinker needs --model thinknet")
     if args.init_from:
-        model.load_state_dict(torch.load(args.init_from, map_location=args.device, weights_only=False)["model"])
+        ckpt = torch.load(args.init_from, map_location=args.device, weights_only=False)
+        if thinknet and ckpt["args"].get("model") == "loopnet":
+            model.load_base(ckpt["model"])  # warm start: the LoopNet becomes the prior, the reader is new
+        else:
+            model.load_state_dict(ckpt["model"])
     optimizer = model.getOptimizer(args.lr)
     print(f"{sum(p.numel() for p in model.parameters()):,} parameters, writing to {out}")
 
@@ -201,6 +298,10 @@ def main(argv: list[str] | None = None) -> None:
             max_plies=args.max_plies,
             rng=rng,
             device=args.device,
+            think=(args.lines, args.line_depth) if thinknet else None,
+            budget=(args.lines * args.budget_scale, args.line_depth * args.budget_scale)
+            if thinknet and args.final_target != "1ply"
+            else None,
         )
         samples = make_samples(
             trajs, gamma=args.gamma, value_target=args.value_target, lam=args.lam, nstep=args.nstep, tau=args.tau
@@ -209,34 +310,56 @@ def main(argv: list[str] | None = None) -> None:
         t_play = time.time() - t0
 
         model.train()
-        p_sum = v_sum = 0.0
+        sums: Counter[str] = Counter()
         for _ in range(args.train_steps):
-            p_loss, v_loss = losses(
-                model,
-                buffer.sample(args.batch_size, np_rng),
-                args.device,
-                policy_loss=args.policy_loss,
-                entropy_weight=args.entropy_weight,
-                is_clip=args.is_clip,
-            )
+            batch = buffer.sample(args.batch_size, np_rng)
+            if thinknet:
+                parts = thinker_losses(
+                    model,
+                    batch,
+                    args.device,
+                    final_target=args.final_target,
+                    prior_target=args.prior_target,
+                    line_grad=args.line_grad,
+                )
+                p_loss = parts["final_policy"] + parts["prior_policy"]
+                v_loss = parts["final_value"] + parts["prior_value"]
+            else:
+                p_loss, v_loss = losses(
+                    model,
+                    batch,
+                    args.device,
+                    policy_loss=args.policy_loss,
+                    entropy_weight=args.entropy_weight,
+                    is_clip=args.is_clip,
+                )
+                parts = {"policy_loss": p_loss, "value_loss": v_loss}
             loss = p_loss + args.value_weight * v_loss
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
-            p_sum, v_sum = p_sum + p_loss.item(), v_sum + v_loss.item()
+            sums.update({"policy_loss": p_loss.item(), "value_loss": v_loss.item()})
+            if thinknet:
+                sums.update({f"loss_{k}": v.item() for k, v in parts.items()})
         model.eval()
         t_train = time.time() - t0 - t_play
 
         row: dict[str, float] = {"generation": gen, "max_start_dtm": max_dtm or 0, **selfplay_stats(trajs), "samples": len(samples), "buffer": len(buffer)}
         steps = max(args.train_steps, 1)
-        row.update(policy_loss=p_sum / steps, value_loss=v_sum / steps)
+        row.update({k: v / steps for k, v in sums.items()})
         if args.eval_every and gen % args.eval_every == 0:
             row.update(value_metrics(model, value_set, args.gamma, args.device))
-            for name, chooser in (
+            choosers = [
                 ("policy", policy_chooser(model, args.device)),
                 ("lookahead", lookahead_chooser(model, args.gamma, args.repetition, args.device)),
-            ):
+            ]
+            if thinknet:
+                choosers += [
+                    (name, thinker_chooser(model, args.lines, args.line_depth, args.repetition, memory, args.device))
+                    for name, memory in (("thinker", "normal"), ("thinker_nomem", "none"))
+                ]
+            for name, chooser in choosers:
                 result = mate_test(chooser, tb, mate_set, args.eval_max_plies, seed=args.seed)
                 row.update({f"{name}/{k}": v for k, v in result.items()})
         row.update(time_play=t_play, time_train=t_train, time_total=time.time() - t0)
@@ -260,7 +383,9 @@ def _summary(row: dict[str, float]) -> str:
     ]
     if "value_sign_acc" in row:
         parts.append(f"V sign {row['value_sign_acc']:.3f} corr {row['value_corr_win']:.2f}/{row['value_corr_loss']:.2f}")
-        for name in ("policy", "lookahead"):
+        for name in ("policy", "lookahead", "thinker", "thinker_nomem"):
+            if f"{name}/mate_rate" not in row:
+                continue
             excess = row[f"{name}/excess_plies"]
             parts.append(f"{name} mate {row[f'{name}/mate_rate']:.2f} (+{excess:.1f})")
     parts.append(f"{row['time_total']:.0f}s")

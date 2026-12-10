@@ -1,0 +1,168 @@
+import json
+import random
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from oxidenet._core import Tablebase  # noqa: E402
+from oxidenet.game import Game  # noqa: E402
+from oxidenet.models import LoopNet, ThinkNet, build_model  # noqa: E402
+from oxidenet.models.thinknet import DRAWN, NONE, ROOT_WINS  # noqa: E402
+from oxidenet.sandbox import (  # noqa: E402
+    ReplayBuffer,
+    make_samples,
+    play_games,
+    play_lines,
+    random_positions,
+    think,
+)
+from oxidenet.sandbox.__main__ import main, thinker_losses  # noqa: E402
+from oxidenet.sandbox.actor import dense_legal, legal_slots  # noqa: E402
+
+GAMMA = 0.9
+MATE_IN_ONE = "k7/8/1K6/8/8/8/7Q/8 w - - 0 1"  # Qh8#
+
+
+def tiny_thinknet(lines: int = 3, depth: int = 3) -> ThinkNet:
+    torch.manual_seed(0)
+    return ThinkNet(dim=16, heads=2, enc_layers=1, reader_layers=1, lines=lines, depth=depth).eval()
+
+
+def roots(fens: list[str]) -> tuple[torch.Tensor, torch.Tensor, list[Game]]:
+    games = [Game(f) for f in fens]
+    planes = torch.from_numpy(np.stack([g.encode() for g in games])).float()
+    legal = dense_legal(torch.from_numpy(np.stack([legal_slots(g) for g in games])))
+    return planes, legal, games
+
+
+FENS = [MATE_IN_ONE, "8/8/8/4k3/8/8/2R5/K7 w - - 0 1", "8/8/8/4k3/8/8/2R5/K7 b - - 0 1"]
+
+
+@pytest.mark.parametrize("iterations", [0, 2])
+def test_prior_is_loopnet(iterations: int) -> None:
+    torch.manual_seed(1)
+    loop = LoopNet(dim=16, heads=2, enc_layers=1, loop_layers=1, iterations=1).eval()
+    model = ThinkNet(dim=16, heads=2, enc_layers=1, reader_layers=1, loop_layers=1, prior_iterations=iterations)
+    model.load_base(loop.state_dict())
+    x, legal, _ = roots(FENS)
+    with torch.no_grad():
+        want_p, want_v, _ = loop(x, legal, iterations=iterations)
+        got_p, got_v, _ = model.eval()(x, legal)
+    torch.testing.assert_close(got_p, want_p)
+    torch.testing.assert_close(got_v, want_v)
+
+
+def test_play_lines_follow_the_rules() -> None:
+    model = tiny_thinknet()
+    _, _, games = roots([MATE_IN_ONE])
+    n_moves = len(games[0].legal_moves())
+    lines = play_lines(model, games, lines=n_moves + 2, depth=3)
+    assert games[0].fen() == MATE_IN_ONE and games[0].ply == 0  # unchanged
+    assert (lines.root_move[0] >= 0).sum() == n_moves  # one line per legal move, the rest empty
+    assert not lines.valid[0, n_moves:].any()
+    slots = list(legal_slots(games[0])[:n_moves])
+    mate = slots[games[0].legal_moves().index("h2h8")]
+    (i,) = np.nonzero(lines.root_move[0] == mate)[0]
+    assert lines.valid[0, i].tolist() == [True, False, False]  # the line stops at the mate
+    assert lines.result[0, i, 0] == ROOT_WINS and lines.value[0, i, 0] == -1  # the side to move is mated
+    after = Game(MATE_IN_ONE)
+    after.make_move("h2h8")
+    np.testing.assert_array_equal(lines.planes[0, i, 0], after.encode())
+    # Lines that go on are valid at every ply; results only mark ends.
+    full = lines.valid[0, :n_moves].all(1)
+    assert np.all(lines.result[0, :n_moves][full][:, :2] == NONE)
+
+
+def test_play_lines_detect_repetition() -> None:
+    # Two kings shuffling: after Kb1 Kb7 Ka1 the position repeats... only with history, so play it.
+    game = Game("8/k7/8/8/8/8/8/K6R w - - 0 1")
+    for move in ("a1b1", "a7b7", "b1a1", "b7a7"):
+        game.make_move(move)
+    model = tiny_thinknet()
+    lines = play_lines(model, [game], lines=40, depth=1, repetition=2)
+    slot = legal_slots(game)[game.legal_moves().index("a1b1")]
+    (i,) = np.nonzero(lines.root_move[0] == slot)[0]
+    assert lines.result[0, i, 0] == DRAWN  # a1b1 repeats the position after the first move
+
+
+def test_reader_masks_and_ablations() -> None:
+    model = tiny_thinknet()
+    x, legal, games = roots(FENS)
+    lines = play_lines(model, games, 3, 3).torch()
+    with torch.no_grad():
+        # The reader starts as the identity on the prior.
+        prior, _, final, _ = model.read(x, legal, lines)
+        torch.testing.assert_close(final, prior)
+        torch.nn.init.normal_(model.reader_move[1].weight)
+        _, _, normal, normal_v = model.read(x, legal, lines)
+        _, _, none, none_v = model.read(x, legal, lines, memory="none")
+        _, _, shuffled, _ = model.read(x, legal, lines, memory="shuffle")
+        # Lines that are all invalid are the same as no memory: the padding is masked.
+        empty = type(lines)(lines.planes, lines.root_move, torch.zeros_like(lines.valid), lines.result, lines.value)
+        _, _, masked, masked_v = model.read(x, legal, empty)
+    assert not torch.allclose(normal_v, none_v) and not torch.allclose(normal, shuffled)
+    torch.testing.assert_close(masked, none)
+    torch.testing.assert_close(masked_v, none_v)
+    assert torch.isinf(normal[~legal]).all() and torch.isfinite(normal[legal]).all()
+
+
+def test_think_and_selfplay_samples() -> None:
+    model = tiny_thinknet(lines=2, depth=2)
+    thought = think(model, [Game(f) for f in FENS])
+    assert thought.lines.planes.shape[:3] == (3, 2, 2)
+    assert np.all(np.abs(thought.final_value) <= 1)
+
+    tb = Tablebase()
+    tb.build("KQvK")
+    rng = random.Random(0)
+    starts = [("KQvK", f) for f, _ in random_positions(tb, "KQvK", 3, rng)] + [("KQvK", MATE_IN_ONE)]
+    trajs = play_games(model, starts, gamma=GAMMA, act="thinker", temperature=1.0, max_plies=6, rng=rng,
+                       think=(2, 2), budget=(4, 3))
+    samples = make_samples(trajs, gamma=GAMMA, value_target="max")
+    n = sum(len(t.positions) for t in trajs)
+    assert samples.line_planes.shape == (n, 2, 2, 18, 8, 1) and samples.line_move.shape == (n, 2)
+    np.testing.assert_allclose(samples.budget_policy.sum(1), 1, rtol=1e-5)
+
+    buffer = ReplayBuffer(generations=1)
+    buffer.add(0, samples)
+    batch = buffer.sample(6, np.random.default_rng(0))
+    assert batch["line_planes"].shape == (6, 2, 2, 18, 8, 8)
+    first = trajs[0].positions[0].lines
+    data = buffer.all()
+    np.testing.assert_array_equal(np.unpackbits(data.line_planes[0], axis=-1), first.planes)
+
+    model.train()
+    for final_target, line_grad in (("1ply", True), ("mix", False)):
+        model.zero_grad()
+        parts = thinker_losses(model, batch, "cpu", final_target=final_target, line_grad=line_grad)
+        sum(parts.values()).backward()
+        assert all(torch.isfinite(v) for v in parts.values())
+        assert model.mem_encoding.weight.grad is not None and model.base.embed.weight.grad is not None
+
+
+def test_main_thinknet_generation_and_ablation(tmp_path) -> None:
+    tables = Path("output/tablebases")
+    if not (tables / "KQvK.dtm").exists():
+        pytest.skip("no tablebases in output/tablebases (rust/tools/dtm-build)")
+    main(
+        ["--tablebases", str(tables), "--endgames", "KQvK", "--out", str(tmp_path), "--generations", "1",
+         "--games", "3", "--max-plies", "6", "--train-steps", "2", "--batch-size", "4", "--dim", "16",
+         "--heads", "2", "--enc-layers", "1", "--reader-layers", "1", "--model", "thinknet", "--act", "thinker",
+         "--lines", "2", "--line-depth", "2", "--final-target", "mix", "--eval-value", "3", "--eval-mate", "2",
+         "--eval-max-plies", "4"]
+    )
+    row = json.loads((tmp_path / "metrics.jsonl").read_text())
+    assert "thinker/mate_rate" in row and "thinker_nomem/mate_rate" in row and "loss_final_policy" in row
+    ckpt = torch.load(tmp_path / "gen-001.pt", weights_only=False)
+    assert isinstance(build_model(ckpt["args"]), ThinkNet)
+
+    from oxidenet.sandbox.ablation import main as ablate
+
+    out = tmp_path / "ablation.jsonl"
+    ablate([str(tmp_path / "gen-001.pt"), "--tablebases", str(tables), "--depths", "0,2", "--mate-in", "1",
+            "--positions", "2", "--mate-positions", "2", "--max-plies", "4", "--out", str(out)])
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert len(rows) == 1 + 3 * 2 and "mate_in_1" in rows[0]
