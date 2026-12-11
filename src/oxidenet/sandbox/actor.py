@@ -21,8 +21,8 @@ import torch
 from oxidenet.game import POLICY_SIZE, Game
 from oxidenet.models import expected_score
 
-MAX_MOVES = 96
-"""Legal-move slots per position: more than any 4-piece pawnless endgame has (KQQK: 62)."""
+MAX_MOVES = 218
+"""Legal-move slots per position: the most any legal chess position has."""
 
 EVAL_CHUNK = 2048
 """Positions per network call: bounds memory when a ply has many children."""

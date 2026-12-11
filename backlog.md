@@ -222,10 +222,14 @@ the move picker at play time (the reader picks).
   - [ ] Optional, no training: `scripts/branch_target_check.py` now also prints "B=2 mean" and
     "B=3 mean" rows (script ready, not run): does the mean still fix the sandbox's optimistic
     defender-root targets as the min does?
-- [ ] **ThinkNet in `uci.py` and `puzzles.py`**: `load_model` takes ThinkNet checkpoints;
-  `--lines K --depth D --branch B --wide` and `--memory none` for the ablation. Sanity check: a
-  ThinkNet warm-started from loopnet/20261208-204016 with a new reader (zero-initialised move
-  head, the identity on the prior) must reproduce LoopNet's 72.9% puzzles exactly.
+- [x] **ThinkNet in `uci.py` and `puzzles.py`**: `load_model` takes ThinkNet checkpoints;
+  `--lines K --depth D --branch B --wide` and `--memory none|shuffle` for the ablation (UCI
+  options Lines, Depth, Branch, Wide); `--fresh-reader` wraps a LoopNet in a ThinkNet with a new
+  reader (`models.thinknet_from_loopnet`, also for the trainer's warm start). `Engine.choose`
+  moves a batch of games with one network call (one think); puzzles are solved in lockstep
+  batches (`--batch`, `--device cuda`). `MAX_MOVES` is now 218 (full chess). ThinkNet has no
+  moves-left head: compare with LoopNet at `--moves-left-margin 0` (first 1000 puzzles: 72.5%,
+  vs 72.4% with it, 11 puzzles differ).
 - [ ] **Full-chess trainer** (`--init-from` a LoopNet checkpoint, the reader new), in generations:
   N roots (OTB positions + puzzle positions) → think with the current network (batched, no grad) →
   backup targets → replay buffer → M training steps. Reuses the sandbox's `thinker`, `actor`,

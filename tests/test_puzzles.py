@@ -14,8 +14,8 @@ class FixedEngine:
         self.moves = list(moves)
         self.game = None
 
-    def think(self) -> tuple[str | None, str]:
-        return self.moves.pop(0), "cp 0"
+    def choose(self, games: list) -> list[tuple[str | None, str]]:
+        return [(self.moves.pop(0), "cp 0") for _ in games]
 
 
 # Black plays a7a6; white mates on the back rank with Rb1-b8 or Rc1-c8.
@@ -50,3 +50,20 @@ def test_read_and_report(tmp_path: Path) -> None:
     assert len(read_puzzles(path, limit=1)) == 1
     text = report(puzzles, [True, False])
     assert "Solved 1/2 = 50.0%" in text and "| <1000 | 1 | 100.0% |" in text and "| 1500-1749 | 1 | 0.0% |" in text
+
+
+def test_lockstep_batch_matches_one_at_a_time() -> None:
+    from oxidenet.models import LoopNet
+    from oxidenet.puzzles import solve_all
+    from oxidenet.uci import Engine
+
+    torch.manual_seed(0)
+    engine = Engine(LoopNet(dim=32, heads=4, enc_layers=1, loop_layers=1, iterations=1).eval())
+    puzzles = [
+        ("4r1k1/2p1qpp1/3p4/1p1P2PQ/1P5b/3R3P/2PBr3/5RK1 b - - 6 26", "h4f2 f1f2 e2f2 g1f2".split()),
+        ("r5k1/1pp2Bp1/5n1p/1q2N3/3P4/7P/5PP1/4Q1K1 b - - 2 30", "g8f8 f7c4 b5c4 e5c4".split()),
+        ("3r1rk1/Q3qppp/8/1ppb4/2Pn1B1n/2N3P1/PP3P2/R2R1K2 w - - 0 21", "a7e7 d5g2 f1e1 h4f3".split()),
+        ("8/p5k1/1pp2pp1/4Pp1p/5P1P/2P3P1/PP4K1/8 b - - 0 35", "f6e5 f4e5 g7f7 g2f3 f7e6 f3f4".split()),
+        (FEN, ["a7a6", "b1b8"]),
+    ]
+    assert solve_all(engine, puzzles) == [solve(engine, f, m) for f, m in puzzles]

@@ -20,7 +20,7 @@ from oxidenet.sandbox import (  # noqa: E402
     think,
 )
 from oxidenet.sandbox.__main__ import main, thinker_losses  # noqa: E402
-from oxidenet.sandbox.actor import dense_legal, legal_slots  # noqa: E402
+from oxidenet.sandbox.actor import MAX_MOVES, dense_legal, legal_slots  # noqa: E402
 
 GAMMA = 0.9
 MATE_IN_ONE = "k7/8/1K6/8/8/8/7Q/8 w - - 0 1"  # Qh8#
@@ -255,7 +255,7 @@ def test_selfplay_branch_wide_backup() -> None:
                        wide=True)
     samples = make_samples(trajs, gamma=GAMMA, value_target="backup")
     n = sum(len(t.positions) for t in trajs)
-    assert samples.line_move.shape == (n, 4) and samples.child_value.shape == (n, 96)
+    assert samples.line_move.shape == (n, 4) and samples.child_value.shape == (n, MAX_MOVES)
     np.testing.assert_allclose(samples.backup_policy.sum(1), 1, rtol=1e-5)
     np.testing.assert_array_equal(samples.value, samples.backup_value)
     assert np.all(np.abs(samples.backup_value) <= 1)

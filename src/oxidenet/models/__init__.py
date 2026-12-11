@@ -18,6 +18,7 @@ __all__ = [
     "build_model",
     "expected_score",
     "moves_left_plies",
+    "thinknet_from_loopnet",
 ]
 
 
@@ -47,3 +48,32 @@ def build_model(args: Mapping[str, Any]) -> nn.Module:
             moves_left=moves_left,
         )
     return MLP(hidden=args["hidden"], depth=args["depth"], moves_left=moves_left)
+
+
+def thinknet_from_loopnet(
+    loopnet_args: Mapping[str, Any],
+    loopnet_state: Mapping[str, Any],
+    *,
+    reader_layers: int = 2,
+    lines: int = 4,
+    depth: int = 4,
+    prior_iterations: int = 1,
+) -> tuple[ThinkNet, dict[str, Any]]:
+    """A ThinkNet whose prior is a trained LoopNet (its moves-left head dropped) and whose reader is new,
+    with the settings to save in its checkpoints (`build_model` rebuilds it from them). The new reader
+    starts as the identity on the prior's policy; its value head is untrained. `prior_iterations`: the
+    looped-block iterations the LoopNet plays with (1, see uci.PLAY_ITERATIONS)."""
+    args = {
+        "model": "thinknet",
+        "dim": loopnet_args["dim"],
+        "heads": loopnet_args["heads"],
+        "enc_layers": loopnet_args["enc_layers"],
+        "loop_layers": loopnet_args["loop_layers"],
+        "reader_layers": reader_layers,
+        "lines": lines,
+        "line_depth": depth,
+        "prior_iterations": prior_iterations,
+    }
+    model = build_model(args)
+    model.load_base(dict(loopnet_state))
+    return model, args

@@ -8,7 +8,7 @@ torch = pytest.importorskip("torch")
 
 from oxidenet.game import POLICY_SIZE, STARTING_FEN, Game  # noqa: E402
 from oxidenet.models import LOSS, MLP, WIN  # noqa: E402
-from oxidenet.uci import Engine, centipawns, load_model, parse_position, uci_loop  # noqa: E402
+from oxidenet.uci import Engine, ThinkOptions, centipawns, load_model, parse_position, uci_loop  # noqa: E402
 
 
 def run(engine: Engine, *commands: str) -> list[str]:
@@ -155,7 +155,7 @@ def test_repeats_when_every_move_does() -> None:
     engine = Engine(torch.nn.Identity())
     engine.set_position(KRRK, CYCLE)
     engine.model = FixedNet(engine.game, "a2a3", WIN)
-    engine.check_moves = lambda ms: (None, [False] * len(ms), [True] * len(ms))  # type: ignore[method-assign]
+    engine.check_moves = lambda ms, game=None: (None, [False] * len(ms), [True] * len(ms))  # type: ignore[method-assign]
     assert engine.think()[0] == "a2a3"
 
 
@@ -171,8 +171,76 @@ def test_moves_left_breaks_near_ties_when_winning(outcome: int, logit_b1b8: floa
     engine = Engine(torch.nn.Identity())
     engine.set_position("6k1/8/8/8/8/8/R7/1R4K1 w - - 0 1", [])
     # a2a7 is the policy's top move; b1b8 mates, but take the mate-in-one rule out of the picture.
-    engine.check_moves = lambda ms: (None, [False] * len(ms), [False] * len(ms))  # type: ignore[method-assign]
+    engine.check_moves = lambda ms, game=None: (None, [False] * len(ms), [False] * len(ms))  # type: ignore[method-assign]
     engine.model = FixedNet(
         engine.game, "a2a7", outcome, moves_left={"a2a7": 6, "b1b8": 0}, logits={"a2a7": 0.3, "b1b8": logit_b1b8}
     )
     assert engine.think()[0] == expected
+
+
+def loopnet_checkpoint(path: Path) -> Path:
+    from oxidenet.models import build_model
+
+    torch.manual_seed(0)
+    args = {"model": "loopnet", "dim": 32, "heads": 4, "enc_layers": 1, "loop_layers": 1, "iterations": 2,
+            "moves_left_weight": 0.1}
+    model = build_model(args)
+    for p in model.parameters():  # spread the logits so that the move choice isn't a near-tie
+        torch.nn.init.normal_(p, std=0.2) if p.dim() > 1 else None
+    torch.save({"model": model.state_dict(), "args": args}, path)
+    return path
+
+
+FENS = [
+    STARTING_FEN,
+    "4r1k1/2p1qpp1/3p4/1p1P2PQ/1P5b/3R3P/2PBr3/5RK1 b - - 6 26",
+    "3r1rk1/Q3qppp/8/1ppb4/2Pn1B1n/2N3P1/PP3P2/R2R1K2 w - - 0 21",
+    "r3r1k1/1Q3ppp/8/pP6/2q5/7P/3R2P1/5R1K w - - 0 30",
+]
+
+
+def test_fresh_reader_plays_as_the_loopnet(tmp_path: Path) -> None:
+    from oxidenet.models import ThinkNet
+
+    path = loopnet_checkpoint(tmp_path / "loopnet.pt")
+    loopnet = Engine(load_model(path), moves_left_margin=0)
+    thinknet = load_model(path, fresh_reader=True)
+    assert isinstance(thinknet, ThinkNet)
+    games = [Game(f) for f in FENS]
+    prior = loopnet.evaluate(games)
+    for options in (ThinkOptions(), ThinkOptions(lines=2, depth=3, branch=2, wide=True), ThinkOptions(memory="none")):
+        final = Engine(thinknet, think_options=options).evaluate(games)
+        for (a, *_), (b, *_) in zip(prior, final):
+            torch.testing.assert_close(a.float(), b.float(), rtol=1e-4, atol=1e-4)
+    assert [m for m, _ in loopnet.choose(games)] == [m for m, _ in Engine(thinknet).choose(games)]
+    with pytest.raises(ValueError):
+        load_model(_mlp_checkpoint(tmp_path), fresh_reader=True)
+
+
+def _mlp_checkpoint(tmp_path: Path) -> Path:
+    path = tmp_path / "mlp.pt"
+    torch.save({"model": MLP(hidden=32, depth=1).state_dict(), "args": {}}, path)
+    return path
+
+
+def test_thinknet_engine_and_options(tmp_path: Path) -> None:
+    from oxidenet.models import thinknet_from_loopnet
+
+    ckpt = torch.load(loopnet_checkpoint(tmp_path / "loopnet.pt"), weights_only=False)
+    model, args = thinknet_from_loopnet(ckpt["args"], ckpt["model"], lines=2, depth=2)
+    torch.nn.init.normal_(model.reader_move[1].weight)  # a reader that changes the policy
+    path = tmp_path / "thinknet.pt"
+    torch.save({"model": model.state_dict(), "args": args}, path)
+    loaded = load_model(path)
+    torch.testing.assert_close(loaded.reader_move[1].weight, model.reader_move[1].weight)
+
+    engine = Engine(loaded, think_options=ThinkOptions(branch=2, wide=True))
+    lines = run(engine, "uci", "setoption name Lines value 3", "setoption name Wide value false",
+                "position fen " + FENS[1], "go")
+    assert "option name Lines type spin default 2 min 0 max 64" in lines
+    assert "option name Wide type check default true" in lines
+    assert engine.think_options.lines == 3 and not engine.think_options.wide
+    move = lines[-1].split()[1]
+    assert move in Game(FENS[1]).legal_moves()
+    moves = [m for m, _ in engine.choose([Game(f) for f in FENS])]
+    assert all(m in Game(f).legal_moves() for m, f in zip(moves, FENS))
