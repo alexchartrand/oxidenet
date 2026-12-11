@@ -32,6 +32,8 @@ FIELDS = (
     "child_result",
     "backup_policy",
     "backup_value",
+    "result",
+    "source",
 )
 
 
@@ -48,7 +50,9 @@ class Samples:
     aligned with the slots (zeros if not recorded). Full width at ply 1 (width W = MAX_MOVES, else 0):
     child_value (N, W) float16 and child_result (N, W) int8, aligned with the slots. The lines' D-ply
     backup (`targets.line_backup`; the 1-ply values without lines): backup_policy (N, MAX_MOVES)
-    float32, softmax(q_backup / tau), and backup_value (N,) float32, max q_backup."""
+    float32, softmax(q_backup / tau), and backup_value (N,) float32, max q_backup. Full-chess roots
+    (`oxidenet.thinktrain`; zeros in self-play): result (N,) float32, the game's result for the side to
+    move (1 / 0 / -1), and source (N,) int8, where the root comes from (`thinktrain.OTB` / `PUZZLE`)."""
 
     planes: np.ndarray
     slots: np.ndarray
@@ -67,6 +71,8 @@ class Samples:
     child_result: np.ndarray
     backup_policy: np.ndarray
     backup_value: np.ndarray
+    result: np.ndarray
+    source: np.ndarray
 
     def __len__(self) -> int:
         return len(self.value)
@@ -92,6 +98,8 @@ class Samples:
                 np.empty((0, 0), np.int8),
                 np.empty((0, MAX_MOVES), np.float32),
                 np.empty(0, np.float32),
+                np.empty(0, np.float32),
+                np.empty(0, np.int8),
             )
         return Samples(*(np.concatenate([getattr(p, f) for p in parts]) for f in FIELDS))
 
@@ -183,6 +191,8 @@ def make_samples(
                 child_result=child_result,
                 backup_policy=backup,
                 backup_value=np.array([q.max() for q in backup_q], dtype=np.float32),
+                result=np.zeros(T, np.float32),
+                source=np.zeros(T, np.int8),
             )
         )
     return Samples.concat(parts)
@@ -212,23 +222,29 @@ class ReplayBuffer:
 
     def sample(self, batch_size: int, rng: np.random.Generator) -> dict[str, torch.Tensor]:
         data = self.all()
-        i = rng.integers(0, len(data), batch_size)
-        return {
-            "planes": torch.from_numpy(data.planes[i]),
-            "slots": torch.from_numpy(data.slots[i].astype(np.int64)),
-            "policy": torch.from_numpy(data.policy[i]),
-            "value": torch.from_numpy(data.value[i]),
-            "move": torch.from_numpy(data.move[i].astype(np.int64)),
-            "advantage": torch.from_numpy(data.advantage[i]),
-            "behavior_prob": torch.from_numpy(data.behavior_prob[i]),
-            "line_planes": torch.from_numpy(np.unpackbits(data.line_planes[i], axis=-1)),
-            "line_move": torch.from_numpy(data.line_move[i].astype(np.int64)),
-            "line_valid": torch.from_numpy(data.line_valid[i]),
-            "line_result": torch.from_numpy(data.line_result[i].astype(np.int64)),
-            "line_value": torch.from_numpy(data.line_value[i].astype(np.float32)),
-            "budget_policy": torch.from_numpy(data.budget_policy[i]),
-            "child_value": torch.from_numpy(data.child_value[i].astype(np.float32)),
-            "child_result": torch.from_numpy(data.child_result[i].astype(np.int64)),
-            "backup_policy": torch.from_numpy(data.backup_policy[i]),
-            "backup_value": torch.from_numpy(data.backup_value[i]),
-        }
+        return to_batch(data, rng.integers(0, len(data), batch_size))
+
+
+def to_batch(data: Samples, i: np.ndarray) -> dict[str, torch.Tensor]:
+    """The samples at indices `i` as a training batch (line planes unpacked, indices as int64)."""
+    return {
+        "planes": torch.from_numpy(data.planes[i]),
+        "slots": torch.from_numpy(data.slots[i].astype(np.int64)),
+        "policy": torch.from_numpy(data.policy[i]),
+        "value": torch.from_numpy(data.value[i]),
+        "move": torch.from_numpy(data.move[i].astype(np.int64)),
+        "advantage": torch.from_numpy(data.advantage[i]),
+        "behavior_prob": torch.from_numpy(data.behavior_prob[i]),
+        "line_planes": torch.from_numpy(np.unpackbits(data.line_planes[i], axis=-1)),
+        "line_move": torch.from_numpy(data.line_move[i].astype(np.int64)),
+        "line_valid": torch.from_numpy(data.line_valid[i]),
+        "line_result": torch.from_numpy(data.line_result[i].astype(np.int64)),
+        "line_value": torch.from_numpy(data.line_value[i].astype(np.float32)),
+        "budget_policy": torch.from_numpy(data.budget_policy[i]),
+        "child_value": torch.from_numpy(data.child_value[i].astype(np.float32)),
+        "child_result": torch.from_numpy(data.child_result[i].astype(np.int64)),
+        "backup_policy": torch.from_numpy(data.backup_policy[i]),
+        "backup_value": torch.from_numpy(data.backup_value[i]),
+        "result": torch.from_numpy(data.result[i]),
+        "source": torch.from_numpy(data.source[i].astype(np.int64)),
+    }

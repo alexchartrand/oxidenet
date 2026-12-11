@@ -102,6 +102,9 @@ class PositionSet:
     def __len__(self) -> int: ...
     @property
     def num_games(self) -> int: ...
+    def games(self, positions: Sequence[int]) -> list[tuple[Game, str]]:
+        """The games at `positions`, replayed from their start (repetitions see the history), with the
+        move played there (UCI)."""
     def get_batch(
         self, positions: NDArray[np.uint64]
     ) -> tuple[

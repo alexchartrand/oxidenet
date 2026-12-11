@@ -18,7 +18,8 @@ A ThinkNet (brain.md, "ThinkNet: thinking on the board") plays its lines on the 
 (`oxidenet.sandbox.thinker.think`) and the move comes from the reader's final policy, its value from the
 reader's final value; the filters above apply to them as to any network. Options Lines (K), Depth (D),
 Branch (B) and Wide (--lines, --depth, --branch, --wide; default the model's K and D, B = 1, not wide).
---memory none / shuffle are the ablations (the reader without the lines, or with another position's).
+--memory none / shuffle are the ablations (the reader without the lines, or with another position's);
+--memory prior plays the prior alone, without thinking.
 --fresh-reader wraps a LoopNet checkpoint in a ThinkNet with a new reader (`thinknet_from_loopnet`): its
 policy is the LoopNet's, its value head untrained.
 """
@@ -62,7 +63,7 @@ LINE_REPETITION = 2
 class ThinkOptions:
     """How a ThinkNet thinks before a move: K = `lines` root lines of D = `depth` plies (None: the
     model's), split on `branch` opponent replies at ply 2, with every legal move's child if `wide`;
-    `memory` "normal", or the ablations "none" / "shuffle"."""
+    `memory` "normal", the ablations "none" / "shuffle", or "prior": no thinking, the prior alone."""
 
     lines: int | None = None
     depth: int | None = None
@@ -159,7 +160,7 @@ class Engine:
         """Per game: (logits of its legal moves, aligned with legal_moves(); expected score for the side to
         move; moves-left logits of the legal moves or None). A ThinkNet thinks first (`think_options`)
         and gives its final policy and value; other networks give their policy and value heads."""
-        if isinstance(self.model, ThinkNet):
+        if isinstance(self.model, ThinkNet) and self.think_options.memory != "prior":
             from oxidenet.sandbox.thinker import think
 
             o = self.think_options
@@ -326,7 +327,10 @@ def add_think_arguments(p: argparse.ArgumentParser) -> None:
     t.add_argument("--branch", type=int, default=1, help="opponent replies B at ply 2 (K x B lines)")
     t.add_argument("--wide", action="store_true", help="the reader also sees every legal move's child")
     t.add_argument(
-        "--memory", choices=["normal", "none", "shuffle"], default="normal", help="ablations: none, shuffle"
+        "--memory",
+        choices=["normal", "none", "shuffle", "prior"],
+        default="normal",
+        help="ablations: none, shuffle; prior: the prior alone, no thinking",
     )
     t.add_argument(
         "--fresh-reader",

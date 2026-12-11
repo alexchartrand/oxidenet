@@ -194,6 +194,13 @@ impl PositionSet {
         (k, (pos - self.starts[k]) as usize)
     }
 
+    /// The game at position `pos`, replayed from its start (so its history counts for repetitions),
+    /// and the move played there.
+    pub fn game_at(&self, pos: u64) -> io::Result<(Game, Move)> {
+        let (k, ply) = self.locate_kept(pos);
+        self.file.record(self.games[k] as usize)?.position(ply)
+    }
+
     /// Writes position `pos` into `planes` (`ENCODED_LEN` bytes) and its legal-move
     /// mask into `legal` (`POLICY_SIZE` entries), and returns its labels.
     pub fn sample_into(&self, pos: u64, planes: &mut [u8], legal: &mut [bool]) -> io::Result<Labels> {
@@ -308,6 +315,16 @@ mod tests {
                 assert!(seen.insert((fen, i)), "duplicate index for {mv}");
             }
         }
+    }
+
+    #[test]
+    fn game_at_keeps_the_history() {
+        let set = PositionSet::new(file(&[("1. Nf3 Nf6 2. Ng1 Ng8 3. e4 1-0", 1500)]), Filter::default()).unwrap();
+        let (game, mv) = set.game_at(4).unwrap();
+        assert_eq!(game.ply(), 4);
+        assert_eq!(mv.to_string(), "e2e4");
+        // Back at the start position: seen once before.
+        assert_eq!(game.repetition_count(), 1);
     }
 
     #[test]

@@ -230,13 +230,22 @@ the move picker at play time (the reader picks).
   batches (`--batch`, `--device cuda`). `MAX_MOVES` is now 218 (full chess). ThinkNet has no
   moves-left head: compare with LoopNet at `--moves-left-margin 0` (first 1000 puzzles: 72.5%,
   vs 72.4% with it, 11 puzzles differ).
-- [ ] **Full-chess trainer** (`--init-from` a LoopNet checkpoint, the reader new), in generations:
-  N roots (OTB positions + puzzle positions) → think with the current network (batched, no grad) →
-  backup targets → replay buffer → M training steps. Reuses the sandbox's `thinker`, `actor`,
-  `buffer`. Losses: final policy to the backup target, prior distilled from the final policy,
-  values to z; anchors against drift: a small weight on the human move and the game result.
-- [ ] **Puzzle training set:** the Lichess puzzle DB (CC0), downloaded on the instance, without
-  DeepMind's 10k evaluation puzzles (by id and FEN), ~5k held out; forced-line targets.
+- [x] **Full-chess trainer** `oxidenet.thinktrain` (`--init-from` a LoopNet checkpoint, the reader
+  new, or a ThinkNet to continue), in generations: N roots (OTB positions replayed with their game's
+  history, `PositionSet.games`; puzzle positions with `--puzzles --puzzle-fraction`) → 1-ply
+  expansion and K × B lines with the current network (no grad) → backup targets (`--branch-backup`,
+  `--tau 0.05`, `--gamma 1`) → replay buffer → M training steps. Reuses the sandbox's `thinker`,
+  `actor`, `buffer`. Losses: final policy to the backup target, prior distilled from the final
+  policy, values to z; anchors `--human-weight 0.1` (prior on the human move) and
+  `--result-weight 0.1` (prior value on the game result), OTB roots only; `--puzzle-weight`
+  (final policy on the solution move, 0 by default: phase 3). Eval each generation on held-out
+  OTB roots: top-1 vs the human move (prior, final), drift z − V_prior; `--eval-puzzles`: puzzle
+  accuracy of the prior, thinker and thinker without memory (`--memory prior` in uci/puzzles).
+  Open knobs for phase 1: tau, gamma, roots and steps per generation, lr.
+- [x] **Puzzle training set:** `scripts/build_puzzle_set.py` on the Lichess puzzle DB (CC0),
+  downloaded on the instance, without DeepMind's 10k evaluation puzzles (by id and FEN), rating
+  deviation ≤ 100 and ≥ 100 plays, shuffled; `puzzles-heldout.csv` (5k) and `puzzles-train.csv`.
+  The trainer reads the first `--puzzle-limit` (200k) of the train file.
 
 #### Phase 1: checks before training (GPU.ai, ~1 h)
 
@@ -244,7 +253,10 @@ the move picker at play time (the reader picks).
   B = 1 / B = 2 min / B = 2 mean, D = 1, 2, 4, 8, against the prior's 72.9%. If it doesn't beat
   the prior at D = 4, the reader has nothing to learn from it: fix the target first (K, D, value).
 - [ ] **Throughput** at d512, K = 4, D = 4, B = 2, `--wide` (~70 encodings per root): roots per
-  second, which sets N and M per generation.
+  second, which sets N and M per generation. Smoke run (RTX 3090, `--amp`): 512 roots think in
+  ~11 s (~47 roots/s, Python-bound: move generation and the line loop), 20 steps of 128 in ~11 s.
+  After one generation the held-out targets are optimistic: drift z − V_prior +0.11 (the max over
+  moves of noisy values); watch it over generations.
 - [ ] The optional sandbox check above (`branch_target_check.py` with the mean).
 
 #### Phase 2: the branch-backup A/B in training

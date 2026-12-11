@@ -272,6 +272,22 @@ impl PyPositionSet {
         self.inner.num_games()
     }
 
+    /// The games at `positions`, each replayed from its start up to the position (so repetitions see
+    /// the game's history), with the move played there (UCI).
+    fn games(&self, positions: Vec<u64>) -> PyResult<Vec<(PyGame, String)>> {
+        let len = self.inner.len();
+        positions
+            .iter()
+            .map(|&pos| {
+                if pos >= len {
+                    return Err(PyIndexError::new_err(format!("position {pos} out of range ({len} positions)")));
+                }
+                let (game, mv) = self.inner.game_at(pos).map_err(|e| PyIOError::new_err(e.to_string()))?;
+                Ok((PyGame { inner: game }, mv.to_string()))
+            })
+            .collect()
+    }
+
     /// Builds the samples at `positions` (any order, repeats allowed), in parallel.
     ///
     /// Returns `(planes, legal, turn, policy, value, mover_elo, opponent_elo, rule50)`:
