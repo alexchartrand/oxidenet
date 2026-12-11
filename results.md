@@ -371,6 +371,91 @@ the defender's best reply (the longest mate, from the tablebase) the prior's top
 misleading because of weak defence: branching on the defender's replies can only add a little. What
 holds depth back is the target, which never rewards what the line ends say.
 
+### The lines' D-ply backup as the target (think-backup-wide, think-backup-wide-b2)
+
+Both continue think-mix gen 20 for 20 generations with the settings of think-mix (`--start-dtm 0`,
+K = 4, D = 4, acting with the thinker), but `--final-target backup --value-target backup --wide`;
+think-backup-wide-b2 adds `--branch 2` (the defender's top-2 replies at ply 2: 8 lines). Both ran at
+the same time on one RTX 3090: 32 to 35 s per generation (backup-wide), 32 to 40 s (b2).
+
+Long ablation on the gen-20 checkpoints (`--positions 100`, same positions as think-mix's; mate in n
+solved, then excess plies). The ablation keeps each run's own B, so b2 reads 8 lines and the others 4.
+
+| Mate in n solved | 3 | 4 | 5 | 6 | 7 | Excess plies |
+|---|---|---|---|---|---|---|
+| prior, mix | 56% | 55% | 35% | 27% | 27% | +4.5 |
+| prior, backup-wide | 64% | 58% | 36% | 30% | 31% | +4.6 |
+| prior, b2 | 68% | 66% | 49% | 39% | 43% | +3.0 |
+| D = 1, mix | 67% | 58% | 41% | 28% | 28% | +2.9 |
+| D = 1, backup-wide | 62% | 47% | 32% | 23% | 18% | +6.5 |
+| D = 1, b2 | 75% | 69% | 51% | 35% | 33% | +3.6 |
+| D = 2, mix | 69% | 61% | 43% | 35% | 31% | +2.2 |
+| D = 2, backup-wide | 63% | 44% | 31% | 20% | 14% | +6.2 |
+| D = 2, b2 | 74% | 66% | 51% | 38% | 35% | +3.1 |
+| D = 4, mix | 70% | 62% | 45% | 35% | 31% | +2.7 |
+| D = 4, backup-wide | 80% | 61% | 43% | 32% | 31% | +4.7 |
+| D = 4, b2 | 83% | 76% | 60% | 55% | 46% | +1.8 |
+| D = 8, mix | 71% | 62% | 45% | 35% | 28% | +2.5 |
+| D = 8, backup-wide | 65% | 44% | 29% | 18% | 11% | +6.4 |
+| D = 8, b2 | 81% | 72% | 56% | 51% | 45% | +2.0 |
+| memory dropped, mix | 54% | 50% | 33% | 24% | 23% | +4.3 |
+| memory dropped, backup-wide | 56% | 51% | 32% | 27% | 24% | +6.5 |
+| memory dropped, b2 | 68% | 65% | 47% | 38% | 37% | +3.2 |
+
+Per-generation evaluation at gen 20 (mix / backup-wide / b2): thinker mate 99% / 99% / 100% (excess
++2.5 / +4.9 / +2.4), 1-ply lookahead mate 100% / 83% / 98%, value correlation on the losing side
+0.94 / 0.73 / 0.87.
+
+Lessons:
+- **With branching, depth pays for the first time.** b2 at D = 4 against D = 1: +8, +7, +9, +20,
+  +13 points for mate in 3 to 7 (D = 1 to D = 2 adds nothing; D = 8 is within noise of D = 4). Against
+  think-mix at D = 4: +13 to +20 points, and fewer excess plies (+1.8 vs +2.7).
+- **The network itself improved, not only the reading:** b2's prior gains 9 to 16 points over
+  think-mix's prior, and its memory-dropped thinker is at the level of think-mix's full thinker.
+- **Without branching the backup target overfits to the trained depth.** backup-wide works at
+  D = 4 only (mate in 3: 80%, the rest at think-mix's level); at D = 1, 2 and 8 it is worse than
+  with no memory at all. Its value head got worse too (lookahead mate 100% to 83%, losing-side
+  correlation 0.94 to 0.73). b2, the same run with `--branch 2`, has neither problem.
+- One seed each.
+
+Equal-compute check (same 300 positions per column): think-mix read with K = 8 lines (b2's count),
+and b2 read with `--branch 1` (K = 4 lines, think-mix's count).
+
+| Mate in n solved | 3 | 4 | 5 | 6 | 7 | Excess plies |
+|---|---|---|---|---|---|---|
+| D = 4, mix, K = 4 | 70% | 62% | 45% | 35% | 31% | +2.7 |
+| D = 4, mix, K = 8 | 69% | 63% | 43% | 35% | 33% | +2.4 |
+| D = 8, mix, K = 8 | 67% | 62% | 44% | 34% | 28% | +2.4 |
+| D = 1, b2, B = 1 | 75% | 69% | 51% | 35% | 33% | +3.6 |
+| D = 4, b2, B = 1 | 84% | 74% | 55% | 51% | 43% | +2.3 |
+| D = 8, b2, B = 1 | 81% | 70% | 49% | 46% | 39% | +2.6 |
+| D = 4, b2, B = 2 | 83% | 76% | 60% | 55% | 46% | +1.8 |
+
+Short mates (`--mate-in 1,2`, 300 positions per column; K = 4, the run's B):
+
+| | Mate in 1 | in 2 |
+|---|---|---|
+| prior: mix / backup-wide / b2 | 77% / 79% / 80% | 69% / 71% / 77% |
+| D = 4: mix / backup-wide / b2 | 90% / 99% / 100% | 80% / 94% / 94% |
+| memory dropped: mix / backup-wide / b2 | 74% / 79% / 79% | 64% / 72% / 78% |
+
+- **More lines at test time don't explain b2's gain.** think-mix with 8 lines is at its 4-line
+  level. b2 with 4 lines (B = 1) is still +10 to +16 points over think-mix at the same compute,
+  and D = 4 still beats D = 1 by 9 to 18 points.
+- **Branching helps in training, barely at test time.** backup-wide and b2 differ only by
+  `--branch 2` in training. Read with the same 4 lines at D = 4, b2 is ahead by +4, +13, +12, +19,
+  +12 points for mate in 3 to 7 (backup-wide 80% / 61% / 43% / 32% / 31%), and it holds up at every
+  D while backup-wide only works at D = 4. Reading b2 with B = 2 instead of B = 1 adds only −1, +2,
+  +5, +4, +3 points, at or near noise (~4 points).
+- **Why branching helps in training is open.** `--branch 2` changes two things at once: the target
+  (min over the defender's top-2 replies, possibly less optimistic than the top reply alone) and
+  the self-play (b2 acts with 8 lines, so a stronger thinker plays its games). The defense check
+  (top reply best 88% of the time) suggested branching would be a small lever; in training it is
+  not. Separating the two needs branching for the target only while acting with B = 1, which no
+  flag does yet.
+- **`--wide` removes the top-K cap:** mate in 1 goes from 90% to 99 to 100%, mate in 2 from 80% to
+  94% (the memory-dropped rows show it is the reader, not the prior).
+
 ## Lessons across runs
 
 - **Neither model can finish a won game.** In completely winning positions both keep

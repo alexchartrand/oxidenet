@@ -180,8 +180,14 @@ locally with a tiny model, the rest on GPU.ai.
   - `--branch B`: each line splits on the defender's top-B replies at ply 2 (K × B lines).
     The check (`uv run python -m oxidenet.sandbox.defense <gen.pt>`, results.md) says this is a
     small lever: the prior's top reply is already the best one 88% of the time (97% in its top 2).
-  - [ ] Run from think-mix gen 20: `--final-target backup --value-target backup --wide` with
-    and without `--branch 2`, then the ablation with `--positions 100`, mate in 3 to 7.
+  - [x] Run from think-mix gen 20: `--final-target backup --value-target backup --wide` with
+    and without `--branch 2`, then the ablation with `--positions 100`, mate in 3 to 7
+    (results.md): with `--branch 2` depth pays (D = 4 beats D = 1 by 7 to 20 points, think-mix
+    by 13 to 20); without it the target overfits to D = 4 and the value head degrades.
+  - [x] Equal-compute check: ablation of think-mix gen 20 with `--lines 8`, and of b2 gen 20
+    with `--branch 1`; mate in 1 and 2 with `--wide` (results.md): the gain is from training
+    (b2 at 4 lines still +10 to +16 over think-mix; think-mix gains nothing from 8 lines), and
+    `--wide` takes mate in 1 to 100%.
 
 ### Step 3: warm start on full games
 
