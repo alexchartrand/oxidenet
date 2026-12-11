@@ -1,8 +1,10 @@
 """Usage: uv run python scripts/branch_target_check.py <gen.pt>[,<gen.pt>...] <roots per endgame> <out.json>
 
 How good is the lines' D-ply backup target with B = 1, 2, 3 defender branches, against the tablebase?
+With B > 1 the branches are combined by the min (`--branch-backup min`, rows "B=2") or the prior-weighted
+mean (`--branch-backup mean`, rows "B=2 mean").
 
-For each checkpoint and B, from the same random roots (both sides to move): the backup q of every root
+For each checkpoint and variant, from the same random roots (both sides to move): the backup q of every root
 move (training's `line_backup`, K = 4, D = 4), its value target max_a q_backup and policy target
 softmax(q_backup / tau), compared with the exact q*(a) = -gamma * V*(child).
 """
@@ -52,13 +54,13 @@ for ckpt_path in sys.argv[1].split(","):
     qstar = [np.array([-GAMMA * child_exact(g, m) for m in e.moves]) for g, e in zip(games, exps)]
     vstar = np.array([exact_value(d, GAMMA) for *_, d in roots])
     name = ckpt_path.split("/")[-2]
-    prev_arg = None
-    for B in (1, 2, 3):
+    one_arg = None
+    for B, how in ((1, "min"), (2, "min"), (2, "mean"), (3, "min"), (3, "mean")):
         torch.manual_seed(0)
         la = play_lines(model, games, K, D, 2, "cpu", branch=B)
         vt, opt_arg, opt_mass, line_err, line_opt, arg = [], [], [], [], [], []
         for i, (g, e) in enumerate(zip(games, exps)):
-            qb = line_backup(e.q, e.slots, la.root_move[i], la.valid[i], la.value[i], GAMMA)
+            qb = line_backup(e.q, e.slots, la.root_move[i], la.valid[i], la.value[i], GAMMA, la.reply_prob[i], how)
             qs = qstar[i]
             vt.append(qb.max())
             best = np.isclose(qs, qs.max(), atol=1e-6)
@@ -82,9 +84,11 @@ for ckpt_path in sys.argv[1].split(","):
                 "policy_argmax_optimal": float(np.mean([opt_arg[i] for i in np.nonzero(mask)[0]])),
                 "policy_mass_optimal": float(np.mean([opt_mass[i] for i in np.nonzero(mask)[0]])),
             }
-            if prev_arg is not None:
-                r["argmax_changed_vs_prev_B"] = float(np.mean([arg[i] != prev_arg[i] for i in np.nonzero(mask)[0]]))
-            rows[f"{name} B={B} {side}"] = r
-            print(f"{name} B={B} {side}", json.dumps({k: round(v, 3) for k, v in r.items()}), flush=True)
-        prev_arg = arg
+            if one_arg is not None:
+                r["argmax_changed_vs_B1"] = float(np.mean([arg[i] != one_arg[i] for i in np.nonzero(mask)[0]]))
+            label = f"{name} B={B}{' mean' if how == 'mean' else ''} {side}"
+            rows[label] = r
+            print(label, json.dumps({k: round(v, 3) for k, v in r.items()}), flush=True)
+        if B == 1:
+            one_arg = arg
 json.dump(rows, open(sys.argv[3], "w"), indent=1)

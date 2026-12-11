@@ -126,7 +126,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         choices=["1ply", "budget", "mix", "backup"],
         default="1ply",
         help="final policy target: the 1-ply softmax(q / tau), the thinker with a bigger budget, their average, "
-        "or softmax of the lines' D-ply backup (min over the defender's branches; 1-ply q for moves without lines)",
+        "or softmax of the lines' D-ply backup (the defender's branches combined by --branch-backup; 1-ply q for "
+        "moves without lines)",
+    )
+    k.add_argument(
+        "--branch-backup",
+        choices=["min", "mean"],
+        default="min",
+        help="backup targets: combine a move's branches by the min (worst reply) or the mean weighted by the "
+        "prior's reply probabilities",
     )
     k.add_argument("--budget-scale", type=int, default=2, help="the bigger budget: K and D times this")
     k.add_argument(
@@ -334,7 +342,13 @@ def main(argv: list[str] | None = None) -> None:
             wide=args.wide,
         )
         samples = make_samples(
-            trajs, gamma=args.gamma, value_target=args.value_target, lam=args.lam, nstep=args.nstep, tau=args.tau
+            trajs,
+            gamma=args.gamma,
+            value_target=args.value_target,
+            lam=args.lam,
+            nstep=args.nstep,
+            tau=args.tau,
+            branch_backup=args.branch_backup,
         )
         buffer.add(gen, samples)
         t_play = time.time() - t0

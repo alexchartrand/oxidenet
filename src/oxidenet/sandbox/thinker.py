@@ -28,7 +28,8 @@ from .actor import EVAL_CHUNK, MAX_MOVES, Expansion, dense_legal, expand, legal_
 class LineArrays:
     """`Lines` as numpy arrays, planes uint8 (N, L, D, NUM_PLANES, 8, 8), root_move int64 (N, L) policy
     indices (-1: no line), valid bool (N, L, D), result int8 (N, L, D), value float32 (N, L, D), with
-    L = K x `branch` lines. Full width at ply 1 (or None): child_slot int64 (N, MAX_MOVES) the root's
+    L = K x `branch` lines. reply_prob float32 (N, L): the prior's probability of the reply that starts
+    the line's branch at ply 1 (1 without branching; `targets.line_backup`'s mean weights). Full width at ply 1 (or None): child_slot int64 (N, MAX_MOVES) the root's
     legal moves (-1 padding), child_value float32 and child_result int8 (N, MAX_MOVES) from the root
     side's point of view."""
 
@@ -38,6 +39,7 @@ class LineArrays:
     result: np.ndarray
     value: np.ndarray
     branch: int = 1
+    reply_prob: np.ndarray | None = None
     child_slot: np.ndarray | None = None
     child_value: np.ndarray | None = None
     child_result: np.ndarray | None = None
@@ -52,12 +54,14 @@ class LineArrays:
             np.zeros((n, k, depth), np.int8),
             np.zeros((n, k, depth), np.float32),
             branch,
+            np.ones((n, k), np.float32),
         )
 
     def __getitem__(self, i) -> LineArrays:
         child = (None,) * 3 if self.child_slot is None else (self.child_slot[i], self.child_value[i], self.child_result[i])
+        reply = None if self.reply_prob is None else self.reply_prob[i]
         return LineArrays(
-            self.planes[i], self.root_move[i], self.valid[i], self.result[i], self.value[i], self.branch, *child
+            self.planes[i], self.root_move[i], self.valid[i], self.result[i], self.value[i], self.branch, reply, *child
         )
 
     def torch(self, device: torch.device | str = "cpu") -> Lines:
@@ -106,8 +110,8 @@ def play_lines(
 ) -> LineArrays:
     """The K = `lines` lines of D = `depth` plies from each game (left unchanged), each split into
     `branch` lines on the defender's top replies at ply 2 (line i * branch + b follows the reply of rank
-    b; the ply-0 position is only valid in b = 0, and a reply rank the defender doesn't have leaves its
-    line empty). `root_logits` (N, MAX_MOVES), the prior at the roots, saves a network call if the
+    b; the ply-0 position is only valid in b = 0, a reply rank the defender doesn't have leaves its
+    line empty, and `reply_prob` keeps the prior's probability of each branch's reply). `root_logits` (N, MAX_MOVES), the prior at the roots, saves a network call if the
     caller has it."""
     out = LineArrays.empty(len(games), lines, depth, branch)
     if lines == 0 or depth == 0 or not games:
@@ -154,7 +158,11 @@ def play_lines(
                 continue
             moves = line.legal_moves()
             if j == 0 and branch > 1:
-                for b, m in enumerate(np.argsort(-logits[row][: len(moves)], kind="stable")[:branch]):
+                reply_logits = logits[row][: len(moves)]
+                probs = np.exp(reply_logits - reply_logits.max())
+                probs /= probs.sum()
+                for b, m in enumerate(np.argsort(-reply_logits, kind="stable")[:branch]):
+                    out.reply_prob[g, i + b] = probs[m]
                     reply = line.copy()
                     reply.make_move(moves[m])
                     walkers.append((g, i + b, reply))

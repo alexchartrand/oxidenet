@@ -104,12 +104,14 @@ def make_samples(
     lam: float = 0.0,
     nstep: int = 4,
     tau: float = 0.02,
+    branch_backup: str = "min",
 ) -> Samples:
     """One sample per position played. Value target:
     - "td": TD(lambda) along the game (`lam` 0: 1-step, 1: the discounted result),
     - "nstep": n-step TD along the game,
     - "max": the 1-ply backup max_a q(a) over every legal move,
-    - "backup": max_a of the lines' D-ply backup (the 1-ply q for moves without lines; "max" without lines).
+    - "backup": max_a of the lines' D-ply backup (the 1-ply q for moves without lines; "max" without lines),
+      the opponent's branches combined by `branch_backup` ("min" or the prior-weighted "mean").
     Policy target: softmax(q / tau) over every legal move. Policy-gradient advantage: the one-step
     q(move) - V(s), i.e. -gamma * V(s') (exact at a game end) minus the actor's V(s)."""
     parts = []
@@ -118,7 +120,9 @@ def make_samples(
             continue
         T = len(traj.positions)
         backup_q = [
-            line_backup(p.q, p.slots, p.lines.root_move, p.lines.valid, p.lines.value, gamma)
+            line_backup(
+                p.q, p.slots, p.lines.root_move, p.lines.valid, p.lines.value, gamma, p.lines.reply_prob, branch_backup
+            )
             if p.lines is not None
             else p.q
             for p in traj.positions

@@ -145,7 +145,7 @@ def test_think_and_selfplay_samples() -> None:
 
 @pytest.mark.parametrize(
     "extra",
-    [["--final-target", "mix"], ["--final-target", "backup", "--value-target", "backup", "--branch", "2", "--wide"]],
+    [["--final-target", "mix"], ["--final-target", "backup", "--value-target", "backup", "--branch", "2", "--wide", "--branch-backup", "mean"]],
 )
 def test_main_thinknet_generation_and_ablation(tmp_path, extra: list[str]) -> None:
     tables = Path("output/tablebases")
@@ -187,6 +187,11 @@ def test_play_lines_branch_on_defender_replies() -> None:
         assert two.valid[0, rows, 1:].all()
         replies = {two.planes[0, 3 * i + b, 1].tobytes() for b in range(3)}
         assert len(replies) == 3
+        # The prior's probabilities of the branches' replies, in rank order, part of one distribution.
+        prob = two.reply_prob[0, rows]
+        assert np.all(prob > 0) and np.all(np.diff(prob) <= 0) and prob.sum() <= 1 + 1e-6
+    np.testing.assert_array_equal(one.reply_prob, 1)
+    assert two[0].reply_prob.shape == (6,)
 
 
 def test_line_backup() -> None:
@@ -201,6 +206,17 @@ def test_line_backup() -> None:
     got = line_backup(q, slots, root_move, valid, value, gamma=0.9)
     # Move 10: min(0.9^3 * 0.5 at ply 2, 0.9^2 * 0.4 at ply 1); move 11 keeps q; move 12 mates at once.
     np.testing.assert_allclose(got, [min(0.9**3 * 0.5, 0.9**2 * 0.4), 0.2, 0.9], rtol=1e-6)
+
+    # The mean weights move 10's two branches by their replies' prior probabilities; it is the min
+    # with a single line (move 12), and equal weights without probabilities.
+    reply_prob = np.array([0.6, 0.2, 1.0, 1.0], np.float32)
+    ends = np.array([0.9**3 * 0.5, 0.9**2 * 0.4])
+    mean = line_backup(q, slots, root_move, valid, value, 0.9, reply_prob, "mean")
+    np.testing.assert_allclose(mean, [(0.6 * ends[0] + 0.2 * ends[1]) / 0.8, 0.2, 0.9], rtol=1e-6)
+    plain = line_backup(q, slots, root_move, valid, value, 0.9, None, "mean")
+    np.testing.assert_allclose(plain, [ends.mean(), 0.2, 0.9], rtol=1e-6)
+    with pytest.raises(ValueError):
+        line_backup(q, slots, root_move, valid, value, 0.9, reply_prob, "max")
 
 
 def test_reader_children_and_old_checkpoints() -> None:
@@ -245,6 +261,9 @@ def test_selfplay_branch_wide_backup() -> None:
     assert np.all(np.abs(samples.backup_value) <= 1)
     mated = [t for t in trajs if t.start_fen == MATE_IN_ONE][0]
     assert ROOT_WINS in mated.positions[0].lines.child_result
+    # The prior-weighted mean is never below the min over the same branches.
+    mean = make_samples(trajs, gamma=GAMMA, value_target="backup", branch_backup="mean")
+    assert np.all(mean.backup_value >= samples.backup_value - 1e-6)
 
     buffer = ReplayBuffer(generations=1)
     buffer.add(0, samples)

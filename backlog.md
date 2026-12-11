@@ -202,18 +202,68 @@ locally with a tiny model, the rest on GPU.ai.
 
 ### Step 3: warm start on full games
 
-- [ ] **`--branch-backup min|mean`**: back up the opponent's branches with a prior-weighted mean
+What the sandbox says carries over: depth paid only with the backup target and branching; without
+branching the target overfit to the trained D and the value head degraded. In real chess a min over
+the replies overcorrects and a prior-weighted mean is the backup that helps (about a point). There is
+no tablebase in full chess: lines rarely end in mate, so the targets rest on the value head scoring
+itself. Value drift is the main risk; anchor it and measure it against Stockfish.
+
+The backup target's argmax is a hand-built backup: a training target and a diagnostic only, never
+the move picker at play time (the reader picks).
+
+#### Phase 0: code (local, tiny smoke tests on `output/sample.oxg`)
+
+- [x] **`--branch-backup min|mean`**: back up the opponent's branches with a prior-weighted mean
   of the line ends (default min, kept for the sandbox), with `--branch 2`. On 3000 real positions
   (LoopNet prior) the mean over the top 2 keeps z unbiased and cuts the policy target's bad picks
   from 13.3% to 12.4% against one line; the min makes them worse at any B (results.md).
-  - [ ] Optional, no training: add the mean to `scripts/branch_target_check.py` and check whether
-    it still fixes the sandbox's optimistic defender-root targets as the min does.
-  - [ ] A/B in training: B = 1 vs `--branch 2` with min vs with mean, puzzle accuracy and the
-    target check against Stockfish.
-- [ ] **Load the LoopNet encoder** (`--init-from` a LoopNet checkpoint, the reader new).
-- [ ] **Puzzle training set:** Lichess puzzles disjoint from DeepMind's 10k evaluation
-  puzzles, forced-line targets.
+  `play_lines` keeps each branch's reply probability (`LineArrays.reply_prob`); `line_backup(...,
+  reply_prob, how)` and `make_samples(branch_backup=)` use it.
+  - [ ] Optional, no training: `scripts/branch_target_check.py` now also prints "B=2 mean" and
+    "B=3 mean" rows (script ready, not run): does the mean still fix the sandbox's optimistic
+    defender-root targets as the min does?
+- [ ] **ThinkNet in `uci.py` and `puzzles.py`**: `load_model` takes ThinkNet checkpoints;
+  `--lines K --depth D --branch B --wide` and `--memory none` for the ablation. Sanity check: a
+  ThinkNet warm-started from loopnet/20261208-204016 with a new reader (zero-initialised move
+  head, the identity on the prior) must reproduce LoopNet's 72.9% puzzles exactly.
+- [ ] **Full-chess trainer** (`--init-from` a LoopNet checkpoint, the reader new), in generations:
+  N roots (OTB positions + puzzle positions) → think with the current network (batched, no grad) →
+  backup targets → replay buffer → M training steps. Reuses the sandbox's `thinker`, `actor`,
+  `buffer`. Losses: final policy to the backup target, prior distilled from the final policy,
+  values to z; anchors against drift: a small weight on the human move and the game result.
+- [ ] **Puzzle training set:** the Lichess puzzle DB (CC0), downloaded on the instance, without
+  DeepMind's 10k evaluation puzzles (by id and FEN), ~5k held out; forced-line targets.
+
+#### Phase 1: checks before training (GPU.ai, ~1 h)
+
+- [ ] **Is the target better than the prior?** Puzzle accuracy of the backup target's argmax,
+  B = 1 / B = 2 min / B = 2 mean, D = 1, 2, 4, 8, against the prior's 72.9%. If it doesn't beat
+  the prior at D = 4, the reader has nothing to learn from it: fix the target first (K, D, value).
+- [ ] **Throughput** at d512, K = 4, D = 4, B = 2, `--wide` (~70 encodings per root): roots per
+  second, which sets N and M per generation.
+- [ ] The optional sandbox check above (`branch_target_check.py` with the mean).
+
+#### Phase 2: the branch-backup A/B in training
+
+- [ ] Three runs from the same LoopNet, seed and roots: B = 1, `--branch 2` min, `--branch 2` mean.
+  Roots from OTB and puzzles, targets from the backup only (no puzzle labels yet).
+- [ ] Per run: puzzle accuracy (DeepMind 10k) of the prior and of the thinker at D = 1, 2, 4, 8;
+  memory dropped; read with B = 1 vs the run's B; `chess_branch_check.py` extended to ThinkNet
+  targets (z bias, argmax regret against Stockfish). Watch for backup-wide's failure: only the
+  trained D works, z drifts over generations, value correlation with Stockfish falls.
+- [ ] Pass: the thinker beats the prior, dropping the memory hurts, D = 4 beats D = 1.
+
+#### Phase 3: puzzle labels
+
+- [ ] Continue the winning run with the puzzles' forced lines as labels: CE on the solver's moves,
+  and on the defender's moves too (teaches the prior the refutations the lines must explore).
+  With vs without, on the held-out puzzles and DeepMind's 10k.
 - [ ] **UCI and puzzle eval with `--lines K --depth D`**; puzzle accuracy vs K and D.
+
+#### Phase 4: Elo
+
+- [ ] Elo match of the best thinker against Stockfish near 2300 (LoopNet: 2263), after checking
+  the thinking time per move fits 10+0.1.
 
 ### Step 4: full self-play on GPU.ai
 
