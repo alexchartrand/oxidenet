@@ -619,6 +619,69 @@ Lessons:
 - Caveats: LoopNet, not a trained ThinkNet; positions from OxideNET's games; a 4-ply line; one
   Stockfish budget; small effects (about a point, the argmax changes in 3–5% of roots).
 
+## ThinkNet on full chess (step 3)
+
+### Phase 1: checks before training (2026-12-11, GPU.ai RTX 3090)
+
+**Is the backup target better than the prior?** (`scripts/target_puzzle_check.py runs/best.pt --device cuda`,
+`runs/phase1/target_puzzles.json`.) LoopNet 20261208-204016 (1 iteration) plays the lines as the
+trainer does (every legal move's 1-ply q, K = 4 lines of D plies, B = 2 replies at ply 2, γ = 1); the
+engine plays argmax_a q_backup(a) on DeepMind's 10k puzzles (a mate in one is always played, no
+moves-left head; the prior with the same rules: 73.3%, vs 72.9% with the moves-left head).
+
+| Target | D = 1 | D = 2 | D = 4 | D = 8 |
+|---|---|---|---|---|
+| B = 1 | 79.2% | 77.6% | 82.1% | 79.4% |
+| B = 2 min | | 78.2% | 83.4% | 82.2% |
+| B = 2 mean | | 80.4% | **85.2%** | 84.3% |
+
+(D = 1 is the 1-ply argmax; branching starts at ply 2.) D = 4 B = 2 mean against the prior: solves
+1647 puzzles the prior misses, misses 459 it solves. By rating: <1000 98.0%, 1000–1249 95.4%,
+1250–1499 91.7%, 1500–1749 86.5%, 1750–1999 79.5%, 2000–2249 68.4%, 2250–2499 49.8%, 2500+ 35.2%.
+
+- **The target passes:** +11.9 points over the prior at D = 4 with the mean, so the reader has
+  something to learn.
+- **The mean beats the min, and the min beats one line, at every D** (D = 4: +1.8 and +1.3 points),
+  as in `chess_branch_check.py`, and by more here (puzzles have one refutation that matters).
+- **D = 8 is worse than D = 4 in every variant**, most with one line (−2.7 points; −0.9 with the
+  mean). A 2-ply line with one reply is worse than the 1-ply argmax (77.6% vs 79.2%): one line
+  through the prior's reply is optimistic, and a longer line adds value-head noise at its end. Train
+  at D = 4.
+
+**Throughput** (`thinktrain --amp --lines 4 --line-depth 4 --branch 2 --branch-backup mean --wide`,
+d512, `--roots 4096 --train-steps 200 --batch-size 128`, 2 generations on otb.oxg,
+`runs/phase1/throughput-metrics.jsonl`):
+
+| Generation | Think (4096 roots) | Train (200 × 128) | Total | Val drift z − V_prior | Val top-1 prior / final |
+|---|---|---|---|---|---|
+| 1 | 83 s | 92 s | 187 s | +0.143 | 45.9% / 45.3% |
+| 2 | 86 s | 99 s | 198 s | +0.110 | 48.0% / 48.0% |
+
+- **~48 roots/s** thinking (Python-bound: move generation and the line loop, as in the smoke run) and
+  **~2.1 steps/s** of 128 training. At these settings a generation is ~3.2 min, about half thinking
+  and half training: 20 generations ≈ 65 min. Each root is trained on ~6 times over the 4-generation
+  buffer (25.6k samples per generation).
+- The held-out targets are optimistic after one generation (+0.14), and the drift falls in
+  generation 2 (+0.11). Watch it over a longer run.
+
+**Sandbox: does the mean fix the optimistic defender-root targets as the min does?**
+(`scripts/branch_target_check.py`, the four gen-20 networks, 900 tablebase roots,
+`runs/phase1/branch_target_mean.json`.) No. Defender to move, z against the exact value:
+
+| Network (gen 20) | corr B = 1 / 2 min / 2 mean / 3 min / 3 mean | z − exact, same order |
+|---|---|---|
+| think-mix | 0.64 / 0.87 / 0.72 / 0.94 / 0.76 | +0.16 / +0.11 / +0.15 / +0.09 / +0.15 |
+| backup-wide | 0.64 / 0.76 / 0.70 / 0.80 / 0.72 | +0.26 / +0.20 / +0.25 / +0.18 / +0.25 |
+| b2 | 0.64 / 0.82 / 0.69 / 0.89 / 0.73 | +0.09 / +0.05 / +0.09 / +0.04 / +0.09 |
+| b3 | 0.59 / 0.80 / 0.69 / 0.87 / 0.72 | +0.10 / +0.06 / +0.10 / +0.05 / +0.09 |
+
+With the mean the bias stays at B = 1's level, and the correlation gains less than half of what the
+min gains. The prior's weights sit on its top attacker reply, the one that is often wrong in the
+sandbox, so the weighted mean stays close to that line. The argmax is about as good as the min's
+(0.73–0.79 optimal). Attacker-to-move rows are unchanged (0.95–0.98). The min fits the sandbox, where
+the refutation is a real one the prior misses; the mean fits real chess, where the line ends'
+differences are mostly noise. On puzzles, which sit between the two, the mean still wins.
+
 ## Lessons across runs
 
 - **Neither model can finish a won game.** In completely winning positions both keep

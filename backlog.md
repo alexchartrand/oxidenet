@@ -219,7 +219,7 @@ the move picker at play time (the reader picks).
   from 13.3% to 12.4% against one line; the min makes them worse at any B (results.md).
   `play_lines` keeps each branch's reply probability (`LineArrays.reply_prob`); `line_backup(...,
   reply_prob, how)` and `make_samples(branch_backup=)` use it.
-  - [ ] Optional, no training: `scripts/branch_target_check.py` now also prints "B=2 mean" and
+  - [x] Optional, no training: `scripts/branch_target_check.py` now also prints "B=2 mean" and
     "B=3 mean" rows (script ready, not run): does the mean still fix the sandbox's optimistic
     defender-root targets as the min does?
 - [x] **ThinkNet in `uci.py` and `puzzles.py`**: `load_model` takes ThinkNet checkpoints;
@@ -249,15 +249,20 @@ the move picker at play time (the reader picks).
 
 #### Phase 1: checks before training (GPU.ai, ~1 h)
 
-- [ ] **Is the target better than the prior?** Puzzle accuracy of the backup target's argmax,
+- [x] **Is the target better than the prior?** Puzzle accuracy of the backup target's argmax,
   B = 1 / B = 2 min / B = 2 mean, D = 1, 2, 4, 8, against the prior's 72.9%. If it doesn't beat
   the prior at D = 4, the reader has nothing to learn from it: fix the target first (K, D, value).
-- [ ] **Throughput** at d512, K = 4, D = 4, B = 2, `--wide` (~70 encodings per root): roots per
+  Yes (`scripts/target_puzzle_check.py`, results.md): prior 73.3% (same rules), D = 4 B = 2 mean
+  85.2%, min 83.4%, B = 1 82.1%; D = 8 is worse than D = 4 in every variant.
+- [x] **Throughput** at d512, K = 4, D = 4, B = 2, `--wide` (~70 encodings per root): roots per
   second, which sets N and M per generation. Smoke run (RTX 3090, `--amp`): 512 roots think in
   ~11 s (~47 roots/s, Python-bound: move generation and the line loop), 20 steps of 128 in ~11 s.
   After one generation the held-out targets are optimistic: drift z − V_prior +0.11 (the max over
   moves of noisy values); watch it over generations.
-- [ ] The optional sandbox check above (`branch_target_check.py` with the mean).
+  Done (results.md): 4096 roots think in ~84 s (~48 roots/s), 200 steps of 128 in ~95 s, ~3.2 min
+  per generation; drift +0.14 after generation 1, +0.11 after 2.
+- [x] The optional sandbox check above (`branch_target_check.py` with the mean): the mean does not fix
+  the sandbox's optimistic defender-root targets (bias stays at B = 1's level), the min does.
 
 #### Phase 2: the branch-backup A/B in training
 
