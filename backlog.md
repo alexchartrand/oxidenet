@@ -170,8 +170,8 @@ locally with a tiny model, the rest on GPU.ai.
 - [x] **Self-amplification vs 1-ply target** (think-mix vs think-1ply-ctrl, results.md):
   mix helps a little on long mates (+9 points at mate in 7), but depth beyond D = 2 is
   still unused.
-- [ ] **Make depth pay.** Nothing rewards depth yet: the targets are 1-ply or the same reader
-  with a bigger budget. Built (not yet run on GPU.ai):
+- [x] **Make depth pay.** The targets were 1-ply or the same reader with a bigger budget, so
+  nothing rewarded depth. Built and run (results.md):
   - `--final-target backup` (and `--value-target backup`): softmax over the lines' D-ply backup,
     the value at each line's end (root's point of view, γ per ply, exact at an end), min over the
     defender's branches; the 1-ply q for moves without lines (`targets.line_backup`).
@@ -192,22 +192,24 @@ locally with a tiny model, the rest on GPU.ai.
     defender-to-move roots (prior's top reply best 65%, vs 88% for the defender), where B = 1 makes
     an optimistic value target (`scripts/branch_target_check.py`, results.md). `--branch 3` run:
     +2 to +14 points over b2 at D = 4, smaller steps.
-  - [ ] Separate the target from the acting: branch for the target only, acting with B = 1.
-  - [ ] Branch on the attacker at more plies (ply 4), at defender-to-move roots only.
-  - [ ] **Adaptive branching**: branch on the opponent's replies where its prior is unsure, not a
-    fixed B: every reply with p >= r * p_top, or the fewest replies covering a mass m, capped at
-    B_max. The endgame sandbox can't test it (the bare king is easy to predict); check on real chess
-    positions against Stockfish first (`scripts/chess_branch_check.py`, results.md), then as a
-    `--branch adaptive` flag in ThinkNet for step 3.
-    Checked on 3000 real positions (LoopNet prior): adaptive sets give B = 3's coverage with 2.5
-    replies, but a min over near-equal replies makes the target pessimistic and the policy target
-    slightly worse at any B >= 2 (B = 1 is nearly unbiased in chess). Softer backups on the same
-    roots: a prior-weighted mean over the top 2 to 4 replies keeps z unbiased and beats B = 1 on the
-    policy target (argmax bad 13.3% to 12.3%), a gated min (gap 0.1 / 0.2) does not. So build it as
-    `--branch-backup mean` (default min for the sandbox), with B = 2 or the mass set, for step 3.
+  - [x] Branching on real chess positions against Stockfish (`scripts/chess_branch_check.py`,
+    results.md): a min over the replies makes the target pessimistic, even adaptive or gated; a
+    prior-weighted mean beats one line. Moved to step 3 as `--branch-backup mean`.
+  - Dropped: branching for the target only while acting with B = 1 (the gain is from the targets:
+    b2 read with 4 lines keeps +10 to +16 over think-mix, and self-play plays the branches anyway);
+    branching the attacker again at ply 4 (fixes the sandbox's defender-root optimism only, and a
+    min overcorrects in chess); adaptive reply sets (with a mean, top 2 does as well as the mass set).
 
 ### Step 3: warm start on full games
 
+- [ ] **`--branch-backup min|mean`**: back up the opponent's branches with a prior-weighted mean
+  of the line ends (default min, kept for the sandbox), with `--branch 2`. On 3000 real positions
+  (LoopNet prior) the mean over the top 2 keeps z unbiased and cuts the policy target's bad picks
+  from 13.3% to 12.4% against one line; the min makes them worse at any B (results.md).
+  - [ ] Optional, no training: add the mean to `scripts/branch_target_check.py` and check whether
+    it still fixes the sandbox's optimistic defender-root targets as the min does.
+  - [ ] A/B in training: B = 1 vs `--branch 2` with min vs with mean, puzzle accuracy and the
+    target check against Stockfish.
 - [ ] **Load the LoopNet encoder** (`--init-from` a LoopNet checkpoint, the reader new).
 - [ ] **Puzzle training set:** Lichess puzzles disjoint from DeepMind's 10k evaluation
   puzzles, forced-line targets.
@@ -224,6 +226,7 @@ locally with a tiny model, the rest on GPU.ai.
 
 ### Later
 
-- [ ] **Branch on opponent replies** (network-chosen), not just the top-1 reply.
+- [ ] **Network-chosen branches:** the network picks which opponent replies to branch on (the
+  prior's top B is built, `--branch`).
 - [ ] **Learned expansion and halting:** the reader picks which line to extend next and
   when to stop, trained with RL (reward: improvement of the final decision).
