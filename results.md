@@ -456,6 +456,169 @@ Short mates (`--mate-in 1,2`, 300 positions per column; K = 4, the run's B):
 - **`--wide` removes the top-K cap:** mate in 1 goes from 90% to 99 to 100%, mate in 2 from 80% to
   94% (the memory-dropped rows show it is the reader, not the prior).
 
+### Why branching helps in training but not at play time; B = 3 (think-backup-wide-b3)
+
+The branch at ply 2 is on the reply of the side *not* to move at the root. Mate tests only give the
+thinker attacker-to-move roots, so at play time it branches on the defender's reply. Self-play trains on
+every position, and at half of them the defender is to move: there it branches on the **attacker's**
+reply. The defense check measured only the first case. The other half
+(`uv run python scripts/attacker_reply_check.py <gen.pt>`, 600 defender-to-move roots, after the
+prior's top-4 defender moves; is the prior's top attacker reply a fastest mate?):
+
+| | Best reply is top 1 | in top 2 | in top 3 |
+|---|---|---|---|
+| defender replying (defense check, think-mix) | 88% | 97% | 99% |
+| attacker replying, think-mix | 65% | 79% | 85% |
+| attacker replying, backup-wide / b2 / b3 | 63% / 67% / 67% | 78% / 82% / 80% | 86% / 88% / 87% |
+
+Target check (`uv run python scripts/branch_target_check.py <gen.pt> 300 out.json`): the
+training targets (K = 4, D = 4, `line_backup`) built with B = 1, 2, 3 by the same network on 900
+random tablebase positions, against the exact ±γ^DTM. The value target z = max_a q_backup(a):
+
+| Network (gen 20) | corr, attacker to move, B = 1 / 2 / 3 | corr, defender to move, B = 1 / 2 / 3 | z − exact, defender to move, B = 1 / 2 / 3 |
+|---|---|---|---|
+| think-mix (start of both runs) | 0.98 / 0.98 / 0.98 | 0.64 / 0.87 / 0.94 | +0.16 / +0.11 / +0.09 |
+| backup-wide (B = 1) | 0.94 / 0.95 / 0.95 | 0.64 / 0.77 / 0.80 | +0.26 / +0.20 / +0.18 |
+| b2 | 0.96 / 0.96 / 0.96 | 0.64 / 0.82 / 0.90 | +0.09 / +0.06 / +0.04 |
+| b3 | 0.97 / 0.97 / 0.97 | 0.59 / 0.80 / 0.87 | +0.11 / +0.06 / +0.05 |
+
+think-backup-wide-b3 continues think-mix gen 20 for 20 generations with b2's settings but
+`--branch 3` (12 lines; 38 to 41 s per generation, alone on the RTX 3090). Long ablation (`--positions
+100`, mate in 3 to 7, same positions as before), and the same checkpoint read with `--branch 1`:
+
+| Mate in n solved | 3 | 4 | 5 | 6 | 7 | Excess plies |
+|---|---|---|---|---|---|---|
+| prior, b3 | 68% | 67% | 49% | 43% | 43% | +3.3 |
+| D = 1, b3 | 73% | 65% | 44% | 37% | 33% | +3.0 |
+| D = 2, b3 | 77% | 72% | 49% | 47% | 38% | +2.6 |
+| D = 4, b3 | 88% | 81% | 64% | 57% | 60% | +1.7 |
+| D = 8, b3 | 86% | 81% | 63% | 57% | 61% | +3.1 |
+| memory dropped, b3 | 68% | 67% | 50% | 42% | 39% | +2.0 |
+| D = 4, b3, B = 1 | 85% | 76% | 59% | 55% | 51% | +1.9 |
+| D = 4, b2, B = 1 (above) | 84% | 74% | 55% | 51% | 43% | +2.3 |
+| D = 4, b2, B = 2 (above) | 83% | 76% | 60% | 55% | 46% | +1.8 |
+
+Per-generation evaluation at gen 20 (backup-wide / b2 / b3): thinker excess +4.9 / +2.4 / +1.9,
+1-ply lookahead mate 83% / 98% / 99%, value correlation on the losing side 0.73 / 0.87 / 0.91.
+
+Lessons:
+- **Branching repairs the targets at defender-to-move roots, which play never visits.** At attacker
+  roots, B changes the value target by nothing (correlation 0.98 at every B). At defender roots, the
+  B = 1 target follows one attacker reply, which misses the fastest mate a third of the time, and the
+  max over the defender's moves picks those lines: z is optimistic (+0.16) and poorly ordered
+  (correlation 0.64). B = 2 takes it to 0.87, B = 3 to 0.94.
+- **The error feeds back through the value head.** Both value heads learn z, and the prior's value
+  head scores the next generation's lines. 20 generations on B = 1 targets made the targets more
+  optimistic (+0.16 to +0.26) and the losing-side value worse (0.94 to 0.73); 20 on B = 2 made them
+  less so (+0.09).
+- **The attacker's thinker reads defender-to-move values**: every child's value (`--wide`), the
+  memory tokens at plies 0 and 2, the 1-ply q of moves without a line. So the repair shows up in
+  the attacker's play even read with B = 1, while branching at play time only splits on defender
+  replies the prior already gets right.
+- **B = 3 helps more, in smaller steps.** Over b2 at D = 4: +5, +5, +4, +2, +14 points for mate
+  in 3 to 7 (mate in 7 is the only gap well above noise). Read with 4 lines it is +1, +2, +4, +4, +8
+  over b2, against +4, +13, +12, +19, +12 from B = 1 to B = 2. The target check predicted the
+  shape: +0.24 of correlation from B = 1 to 2, +0.07 from 2 to 3.
+- Its own targets are as optimistic as b2's (+0.05 vs +0.06). The remaining optimism is probably
+  the unbranched second opponent move (ply 4). One seed each; the target check uses random
+  tablebase positions, not self-play positions; acting with K × B lines is still confounded with
+  the target.
+- **The training-vs-play asymmetry is a property of the sandbox, not of branching.** The defender is a
+  bare king: at most 8 moves, one rule (stay off the edge), a position lost whatever it plays, so its
+  replies are easy to predict and its mistakes cost only a few plies of mate. The mate tests also
+  only put the thinker on the attacking side. In full chess both sides have many plausible moves and
+  the thinker plays both, so branching should matter at play time too. What should carry over is the
+  mechanism: a single line per move, then a max over the moves, picks the lines where the opponent
+  misplays, and the value head learns that optimism. Against Stockfish (next section) the single
+  line is nearly unbiased in real chess and a fixed min over B replies overcorrects.
+- Diagram of the training step with and without branching: `docs/thinknet-branching.html` (docs/ is not tracked).
+
+### Branching in real chess, against Stockfish (LoopNet prior, no training)
+
+Does the sandbox's lesson carry over? `uv run --with chess python scripts/chess_branch_check.py`
+on GPU.ai: 3000 random positions (ply >= 12) from the 600 games of loopnet/20261208-204016 against
+Stockfish 2100 and 2300. The LoopNet prior plays the lines as ThinkNet does (K = 4 root moves, the
+opponent's top-B replies at ply 1, then its top move to D = 4, the end scored by its value head, no
+discount). Stockfish 19 (300k nodes at the root, MultiPV 8 with 500k nodes at each child, 200k for a
+prior reply outside its top 8) gives the truth as expected score E = W - L. Buckets: the replier's E
+(better >= 0.3, worse <= -0.3).
+
+The opponent's reply (11,540 children; "good" = within 0.05 of Stockfish's best, "bad" = loses > 0.2):
+
+| | Best in prior's top 1 / 2 / 3 / 4 | Top 1 good | Top 1 bad | Regret, best of top 1 / 2 / 3 / 4 | Good replies (of SF top 8) |
+|---|---|---|---|---|---|
+| all | 55% / 73% / 83% / 88% | 90% | 6.2% | 0.047 / 0.018 / 0.008 / 0.005 | 5.3 (one only: 23%) |
+| replier better | 56% / 74% / 83% / 88% | 90% | 7.7% | 0.060 / 0.022 / 0.010 / 0.005 | 5.6 |
+| balanced | 53% / 72% / 81% / 87% | 83% | 8.2% | 0.067 / 0.023 / 0.011 / 0.007 | 3.8 |
+| replier worse | 53% / 74% / 83% / 88% | 95% | 2.4% | 0.014 / 0.007 / 0.004 / 0.002 | 6.2 |
+
+Adaptive reply sets (all children): "ratio" (p >= 0.25 p_top, cap 4) uses 2.1 replies, regret 0.013,
+bad 1.7%; "mass" (cumulative 0.8, cap 4) uses 2.5, regret 0.008, bad 1.2% (fixed B = 3: 3 replies,
+0.008, 1.2%).
+
+The backup target (3000 roots). Bias against the reference line (the same evaluator, Stockfish's best
+reply at ply 1); z's rank correlation with Stockfish's E; Stockfish's regret of the policy target's
+argmax move:
+
+| | Replies per move | q − ref | z − ref | Rank corr z | Argmax regret | Argmax good / bad | Argmax bad, balanced roots |
+|---|---|---|---|---|---|---|---|
+| B = 1 | 1 | +0.013 | +0.010 | 0.911 | 0.114 | 82% / 13.1% | 29.5% |
+| B = 2 | 2.0 | −0.029 | −0.024 | 0.916 | 0.127 | 81% / 14.4% | 32.0% |
+| B = 3 | 2.9 | −0.044 | −0.033 | 0.916 | 0.134 | 80% / 15.0% | 34.4% |
+| B = 4 | 3.9 | −0.051 | −0.037 | 0.915 | 0.137 | 80% / 15.3% | 34.7% |
+| ratio | 2.1 | −0.030 | −0.023 | 0.915 | 0.128 | 81% / 14.4% | 32.4% |
+| mass | 2.5 | −0.038 | −0.029 | 0.916 | 0.131 | 81% / 14.8% | 33.3% |
+| Stockfish's reply (ref) | 1 | 0 | 0 | 0.916 | 0.111 | 83% / 12.7% | 28.5% |
+
+Softer backups (rerun with the per-branch line ends kept, same 3000 roots, seed and budgets; B = 1
+moved by 0.2 points between the runs, from the extra argmax searches). "mean" = the prior-weighted
+mean of the branch ends over the top 2, the top 4, or the mass set; "gap δ" = the top reply's line
+unless another branch ends more than δ lower, then the min:
+
+| | Replies per move | q − ref | z − ref | Rank corr z | Argmax regret | Argmax good / bad | Argmax bad, balanced roots |
+|---|---|---|---|---|---|---|---|
+| B = 1 | 1 | +0.013 | +0.010 | 0.910 | 0.115 | 82% / 13.3% | 29.4% |
+| B = 2 (min) | 2.0 | −0.029 | −0.024 | 0.916 | 0.129 | 81% / 14.7% | 33.1% |
+| mean, top 2 | 2.0 | +0.026 | +0.006 | 0.917 | 0.108 | 83% / 12.4% | 28.3% |
+| mean, top 4 | 3.9 | +0.038 | +0.007 | 0.919 | 0.106 | 83% / 12.3% | 27.7% |
+| mean, mass 0.8 | 2.5 | +0.030 | +0.005 | 0.918 | 0.109 | 83% / 12.4% | 28.2% |
+| gap 0.1 | 3.9 | −0.041 | −0.031 | 0.915 | 0.134 | 80% / 15.2% | 33.8% |
+| gap 0.2 | 3.9 | −0.029 | −0.023 | 0.917 | 0.127 | 81% / 14.4% | 31.6% |
+| Stockfish's reply (ref) | 1 | 0 | 0 | 0.916 | 0.114 | 83% / 12.9% | 29.4% |
+
+Paired bootstrap over roots (95% CI): mean over top 4 − B = 1, argmax bad −1.0 points [−1.6, −0.3],
+regret −0.009 [−0.016, −0.003]; B = 2 min − B = 1, bad +1.4 points [+0.7, +2.1]; gap 0.2 − B = 1,
++1.2 points [+0.6, +1.8]; mean over top 4 − Stockfish's reply, regret −0.008 [−0.015, −0.001]. The
+argmax changes in only 3–5% of roots, so every gap is about a point.
+
+Lessons:
+- **The sandbox's lesson does not carry over as is.** The prior's top reply is Stockfish's best only
+  55% of the time (the sandbox attacker: 65%), but it is a good reply 90% of the time: there are 5.3
+  good replies on average, one only in 23% of positions. Rank was the wrong measure; value lost is
+  the right one.
+- **With one line per move the target is nearly unbiased here** (+0.010 on z against the reference,
+  in the LoopNet's own value scale), not optimistic as at the sandbox's defender roots (+0.16).
+- **Fixed branching overcorrects.** The min over B near-equal replies, each line scored by a noisy
+  value head, picks the noise: the target goes pessimistic (−0.024 at B = 2, −0.037 at B = 4) and the
+  policy target gets slightly worse with every branch (argmax bad 13.1% to 15.3%). Even the
+  reference with Stockfish's own reply is only 0.003 better than B = 1: in real chess the policy
+  target's errors come from the evaluator and the line depth, not from the reply choice.
+- **Adaptive sets cost fewer lines for the same coverage** (mass: B = 3's regret with 2.5 replies;
+  ratio: between B = 2 and 3 with 2.1), but they feed the same min, so they share its pessimism.
+- **The asymmetry runs the other way from the sandbox:** the better and balanced sides' top replies
+  lose the most (bad 7.7% and 8.2%); a worse side's mistakes cost little (2.4%), in part because
+  Stockfish's WDL is flat when already lost.
+- **A prior-weighted mean over the replies is the backup that helps.** It keeps z unbiased (+0.006)
+  and is the only variant to beat B = 1 on the policy target (argmax bad 13.3% to 12.3% over the top
+  4, CI clear of zero), even slightly beating the line through Stockfish's own reply. The gain is
+  from averaging out the value head's noise over several line ends, not from finding the refutation:
+  q per move rises (+0.038), as the less likely replies are weaker. Two replies get most of it (12.4%).
+- **The min stays harmful even when gated:** a min only where the ends are apart by more than 0.1 or
+  0.2 is as bad as a plain B = 2 min (14.4–15.2%). Where the ends differ that much, the gap is more
+  often value-head noise than a real refutation.
+- Caveats: LoopNet, not a trained ThinkNet; positions from OxideNET's games; a 4-ply line; one
+  Stockfish budget; small effects (about a point, the argmax changes in 3–5% of roots).
+
 ## Lessons across runs
 
 - **Neither model can finish a won game.** In completely winning positions both keep

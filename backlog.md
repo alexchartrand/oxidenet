@@ -188,6 +188,23 @@ locally with a tiny model, the rest on GPU.ai.
     with `--branch 1`; mate in 1 and 2 with `--wide` (results.md): the gain is from training
     (b2 at 4 lines still +10 to +16 over think-mix; think-mix gains nothing from 8 lines), and
     `--wide` takes mate in 1 to 100%.
+  - [x] Why branching helps in training but not at play: the branch is on the attacker's reply at
+    defender-to-move roots (prior's top reply best 65%, vs 88% for the defender), where B = 1 makes
+    an optimistic value target (`scripts/branch_target_check.py`, results.md). `--branch 3` run:
+    +2 to +14 points over b2 at D = 4, smaller steps.
+  - [ ] Separate the target from the acting: branch for the target only, acting with B = 1.
+  - [ ] Branch on the attacker at more plies (ply 4), at defender-to-move roots only.
+  - [ ] **Adaptive branching**: branch on the opponent's replies where its prior is unsure, not a
+    fixed B: every reply with p >= r * p_top, or the fewest replies covering a mass m, capped at
+    B_max. The endgame sandbox can't test it (the bare king is easy to predict); check on real chess
+    positions against Stockfish first (`scripts/chess_branch_check.py`, results.md), then as a
+    `--branch adaptive` flag in ThinkNet for step 3.
+    Checked on 3000 real positions (LoopNet prior): adaptive sets give B = 3's coverage with 2.5
+    replies, but a min over near-equal replies makes the target pessimistic and the policy target
+    slightly worse at any B >= 2 (B = 1 is nearly unbiased in chess). Softer backups on the same
+    roots: a prior-weighted mean over the top 2 to 4 replies keeps z unbiased and beats B = 1 on the
+    policy target (argmax bad 13.3% to 12.3%), a gated min (gap 0.1 / 0.2) does not. So build it as
+    `--branch-backup mean` (default min for the sandbox), with B = 2 or the mass set, for step 3.
 
 ### Step 3: warm start on full games
 
