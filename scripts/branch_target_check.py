@@ -12,6 +12,7 @@ softmax(q_backup / tau), compared with the exact q*(a) = -gamma * V*(child).
 import json
 import random
 import sys
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -91,4 +92,4 @@ for ckpt_path in sys.argv[1].split(","):
             print(label, json.dumps({k: round(v, 3) for k, v in r.items()}), flush=True)
         if B == 1:
             one_arg = arg
-json.dump(rows, open(sys.argv[3], "w"), indent=1)
+Path(sys.argv[3]).write_text(json.dumps(rows, indent=1))

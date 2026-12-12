@@ -22,15 +22,15 @@ for path in sys.argv[1].split(","):
     roots = [Game(f) for eg in ("KRvK", "KQvK", "KRRvK") for f, _ in random_positions(tb, eg, 200, rng, attacker_to_move=False)]
     lg, _ = run_net(m, np.stack([g.encode() for g in roots]), np.stack([legal_slots(g) for g in roots]))
     nodes = []
-    for g, l in zip(roots, lg):
+    for g, row in zip(roots, lg):
         mv = g.legal_moves()
-        for i in np.argsort(-l[: len(mv)], kind="stable")[:4]:
+        for i in np.argsort(-row[: len(mv)], kind="stable")[:4]:
             c = g.copy(); c.make_move(mv[i])
             if terminal_value(c, 2) is None:
                 nodes.append(c)
     lg, _ = run_net(m, np.stack([g.encode() for g in nodes]), np.stack([legal_slots(g) for g in nodes]))
     ranks, lost = [], []
-    for node, l in zip(nodes, lg):
+    for node, row in zip(nodes, lg):
         mv = node.legal_moves(); d = []
         for x in mv:
             c = node.copy(); c.make_move(x)
@@ -43,7 +43,7 @@ for path in sys.argv[1].split(","):
             except ValueError:
                 k = None
             d.append(10_000 if k is None or k > 0 else -k)  # plies until the defender is mated
-        d = np.array(d); order = np.argsort(-l[: len(mv)], kind="stable")
+        d = np.array(d); order = np.argsort(-row[: len(mv)], kind="stable")
         ranks.append(int(np.nonzero(d[order] == d.min())[0][0]) + 1)
         lost.append(min(int(d[order[0]] - d.min()), 50))
     r = np.array(ranks)

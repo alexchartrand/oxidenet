@@ -36,6 +36,21 @@ manifest-path = "rust/Cargo.toml"
 python-source = "src"
 module-name = "oxidenet._core"
 
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["B", "C4", "E4", "E7", "E9", "F", "I", "PIE", "RUF", "SIM", "UP"]
+ignore = [
+    "B007",  # unused loop variables name what is being unpacked
+    "B905",  # zip() without strict=
+    "C408",  # dict(a=1): readable for keyword arguments passed on with **
+    "E731",  # short local lambdas
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E402"]  # imports after pytest.importorskip("torch")
+
 [tool.uv]
 # Rebuild the extension on `uv run`/`uv sync` when Rust sources change.
 cache-keys = [

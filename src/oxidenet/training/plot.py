@@ -25,7 +25,7 @@ def plot_curves(rows: Sequence[Row], out: Path) -> None:
         if not split_rows:
             continue
 
-        def series(key: str) -> tuple[list[float], list[float]]:
+        def series(key: str, split_rows: Sequence[Row] = split_rows) -> tuple[list[float], list[float]]:
             return [r["step"] for r in split_rows], [r[key] for r in split_rows]
 
         ax_policy.plot(*series("policy_loss"), label=split, **style)

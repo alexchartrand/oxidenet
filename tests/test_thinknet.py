@@ -235,8 +235,8 @@ def test_reader_children_and_old_checkpoints() -> None:
     with pytest.raises(RuntimeError):
         model.load_state_dict({k: v for k, v in state.items() if not k.startswith("mem_line.")})
     with torch.no_grad():
-        _, _, before, before_v = model.read(x, legal, wide)
-        _, _, narrow, narrow_v = model.read(x, legal, type(wide)(*(getattr(wide, f) for f in ("planes", "root_move", "valid", "result", "value")), 2))
+        _, _, _, before_v = model.read(x, legal, wide)
+        _, _, _, narrow_v = model.read(x, legal, type(wide)(*(getattr(wide, f) for f in ("planes", "root_move", "valid", "result", "value")), 2))
         torch.testing.assert_close(before_v, narrow_v)  # zero-initialised: no effect until trained
         torch.nn.init.normal_(model.child_value.weight)
         torch.nn.init.normal_(model.mem_branch.weight)
@@ -259,7 +259,7 @@ def test_selfplay_branch_wide_backup() -> None:
     np.testing.assert_allclose(samples.backup_policy.sum(1), 1, rtol=1e-5)
     np.testing.assert_array_equal(samples.value, samples.backup_value)
     assert np.all(np.abs(samples.backup_value) <= 1)
-    mated = [t for t in trajs if t.start_fen == MATE_IN_ONE][0]
+    mated = next(t for t in trajs if t.start_fen == MATE_IN_ONE)
     assert ROOT_WINS in mated.positions[0].lines.child_result
     # The prior-weighted mean is never below the min over the same branches.
     mean = make_samples(trajs, gamma=GAMMA, value_target="backup", branch_backup="mean")

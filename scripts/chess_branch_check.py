@@ -188,7 +188,7 @@ def main() -> None:
             for m, mv, replies, _ in rows:
                 if mv not in sf[g]["children"]:
                     continue
-                keys = list(enumerate(replies)) + [("sf", sf[g]["children"][mv]["best"])]
+                keys = [*list(enumerate(replies)), ("sf", sf[g]["children"][mv]["best"])]
                 for key, r in keys:
                     line = games[g].copy()
                     line.make_move(mv)
@@ -240,7 +240,7 @@ def main() -> None:
                         continue
                     if v == "sf":
                         q[m], nb = br["sf"], 1
-                    elif v.startswith("mean") or v.startswith("gap"):
+                    elif v.startswith(("mean", "gap")):
                         pr = np.array(prob)
                         nb = len(replies) if v in ("mean4", "gap0.1", "gap0.2") else 2 if v == "mean2" else ADAPTIVE["mass"](pr)
                         nb = min(nb, len(replies))
