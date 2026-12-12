@@ -6,8 +6,8 @@
   It holds about 200k games (~37 MB).
 - `data/otb.oxg` is the full database (~2.3 GB). Don't open, read, `cat`, memory-map
   or train on it on this machine. It's meant for the GPU.ai training instance only.
-- `oxidenet.main` defaults to `--data data/otb.oxg`, so always pass
-  `--data data/sample.oxg` explicitly.
+- No trainer has a default game file. Start local runs from `configs/<trainer>/sample.yaml`; the other
+  configs point at `data/otb.oxg` (the sandbox ones only use `data/tablebases`).
 - To rebuild the sample:
   `cargo run --release -p scid-convert -- <db.si5> data/sample.oxg --limit 200000`
 
@@ -19,9 +19,10 @@ the whole editor session with it, and heavy swapping makes everything crawl. Kee
 command small:
 
 - **Training / model runs**: use small settings, e.g.
-  `uv run python -m oxidenet.main --data data/sample.oxg --epochs 1 --batch-size 256 --max-val-batches 10 --num-workers 0`.
-  Keep `--num-workers 0` (each worker is a full extra process). Keep models small
-  (`--hidden`, `--depth`) unless asked otherwise.
+  `uv run oxidenet train policy --config configs/policy/sample.yaml data.min_elo=2700` (~4 min; without
+  the Elo filter an epoch takes hours on this CPU).
+  Keep `data.num_workers=0` (each worker is a full extra process). Keep models small
+  (`model.dim`, `model.enc_layers`; `model.hidden`, `model.depth` for an MLP) unless asked otherwise.
 - **Tests**: run the relevant test file or test (`uv run pytest tests/test_data.py -x`)
   instead of the whole suite when possible. Never run pytest with `-n` / xdist.
 - **Cargo**: build with limited parallelism, `cargo build -j 2` / `cargo test -j 2`.
@@ -43,8 +44,8 @@ command small:
 Real training runs on a rented GPU.ai instance, managed with the `gpu` CLI (see the gpu-ai
 skill). It is not on GCP: don't use `gcloud`.
 
-- Configs for full runs are in `configs/*.yaml`, e.g.
-  `uv run python -m oxidenet.main --config configs/loopnet-step2.yaml`.
+- Configs for full runs are in `configs/<trainer>/`, e.g.
+  `uv run oxidenet train policy --config configs/policy/loopnet-step2.yaml`.
 - Copy data files to the instance with scp/rsync, taking the host and port from
   `gpu instances ssh <id> --print`, e.g. `scp -P <port> data/endgames.oxg <user>@<host>:~/oxidenet/data/`.
 - Run remote commands with `gpu instances ssh <id> -- '<cmd>'`.

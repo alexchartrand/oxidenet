@@ -1,5 +1,7 @@
 # Backlog
 
+Done items keep the commands and module names of their time; docs/results.md starts with the old → new table.
+
 ## Performance
 
 The Rust core's `make_move` / `unmake_move` is already cheap (a few bitboard ops,
@@ -48,7 +50,7 @@ Python ↔ Rust boundary once per move. Items are ordered by expected payoff.
   and promotion are explicit instead of inferred in `make_move`.
 - [x] `perft` tests against the standard positions (deep runs:
   `cargo test --release -- --ignored`).
-- [x] `criterion` benchmark for speed tracking: `cd rust && cargo bench` (`benches/movegen.rs`).
+- [x] `criterion` benchmark for speed tracking: `cargo bench` (`benches/movegen.rs`).
 
 ## Endgames: learning to mate
 
@@ -304,14 +306,14 @@ distills a reader that has learned nothing yet.
 #### Phase 2b: the branch-backup A/B in training (GPU.ai, ~5-7 h)
 
 - [ ] Three runs, one after the other, from the same LoopNet, seed and roots, with 2a's settings: B = 1,
-  `--branch 2` min, `--branch 2` mean. 20 generations each, 25% puzzle roots, targets from the backup
+  B = 2 min, B = 2 mean. 20 generations each, 25% puzzle roots, targets from the backup
   only (no puzzle labels yet).
-  Settings: `--target-prior --value-target mean --tau 0.2 --freeze-prior 2 --result-weight 1 --anchor-batch 512
-  --puzzle-fraction 0.25 --no-puzzle-value --eval-every 5` (~1 h 30 per run at B = 2). Needs a new GPU.ai
+  Settings: `configs/thinknet/phase2b.yaml` (B = 2 mean; the two others override `targets.branch_backup=min` and
+  `thinking.branch=1`), ~1 h 30 per run at B = 2. Needs a new GPU.ai
   instance (thinknet-day is closed): `otb.oxg`, `puzzles-train.csv` and the LoopNet to copy there.
 - [ ] Per run: puzzle accuracy (DeepMind 10k) of the prior and of the thinker at D = 1, 2, 4, 8;
   memory dropped; the B = 2 runs also read with B = 1.
-- [ ] `chess_branch_check.py` extended to ThinkNet: the thinker's own move (regret against Stockfish) and
+- [ ] `scripts/experiments/chess_branch_check.py` extended to ThinkNet: the thinker's own move (regret against Stockfish) and
   z against Stockfish's E directly (its z - ref compares two maxes, so it can't see the inflation).
   Reuse the 3000 analysed roots. Watch for backup-wide's failure: only the trained D works, z drifts
   over generations, value correlation with Stockfish falls.
@@ -342,6 +344,6 @@ distills a reader that has learned nothing yet.
 ### Later
 
 - [ ] **Network-chosen branches:** the network picks which opponent replies to branch on (the
-  prior's top B is built, `--branch`).
+  prior's top B is built, `thinking.branch`).
 - [ ] **Learned expansion and halting:** the reader picks which line to extend next and
   when to stop, trained with RL (reward: improvement of the final decision).

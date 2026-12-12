@@ -7,6 +7,25 @@ we learned. Add new runs at the top of "Models". The run folder holds the checkp
 **Validation losses are only comparable between runs with the same `min-elo`, `val-fraction`
 and `seed`**: those define the validation games. Elo and puzzle scores compare all models.
 
+The entries keep the commands they were run with. Since 2026-12-12:
+
+| Then | Now |
+|---|---|
+| `output/` | `data/` |
+| `python -m oxidenet.main`, `configs/loopnet-step2.yaml` | `oxidenet train policy`, `configs/policy/loopnet-step2.yaml` |
+| `python -m oxidenet.thinktrain` | `oxidenet train thinknet` |
+| `python -m oxidenet.sandbox` | `oxidenet train sandbox` |
+| `python -m oxidenet.puzzles`, `.legality`, `.sandbox.ablation`, `.sandbox.defense` | `oxidenet eval puzzles`, `legality`, `ablation`, `defense` (same options) |
+| `scripts/*_check.py` | `scripts/experiments/*_check.py` |
+| `--lr`, `--epochs`, `--train-steps`, `--freeze-prior`, `--anchor-batch`, `--no-puzzle-value` | `training.lr`, `.epochs`, `.steps`, `.freeze_prior`, `.anchor_batch`, `.puzzle_value=false` |
+| `--lines`, `--line-depth`, `--prior-iterations` | `model.lines`, `.line_depth`, `.prior_iterations` |
+| `--branch`, `--wide`, `--repetition` | `thinking.branch`, `.wide=true`, `.repetition` |
+| `--tau`, `--branch-backup`, `--value-target`, `--final-target`, `--prior-target` | `targets.tau`, `.branch_backup`, `.value`, `.final_policy`, `.prior_policy` |
+| `--target-prior` | `targets.keep_prior=true` |
+| `--act`, `--start-dtm` | `selfplay.act`, `.start_dtm` |
+
+`oxidenet train <trainer> --print-config` lists every option.
+
 ## Summary
 
 | Run | Model | Params | Data | Trained | Val loss | Policy loss | Top-1 | Top-5 | Value acc | Elo | Puzzles |
@@ -29,10 +48,10 @@ Val numbers are from `best.pt` (lowest validation loss), on at most 200 validati
   `UCI_Elo` is calibrated at longer time controls and against engines (CCRL scale), so the
   number is approximate and not a human Lichess or FIDE rating.
 - **Puzzles**: the 10,000 Lichess puzzles of DeepMind's searchless_chess
-  (`output/puzzles.csv`), scored as they do: solved only if every solver move matches the
+  (`data/puzzles.csv`), scored as they do: solved only if every solver move matches the
   solution, or the first move that differs mates. The engine plays the UCI move choice
   (mate-in-one, stalemate and repetition filters included).
-  `uv run python -m oxidenet.puzzles runs/<model>/<run>/best.pt --out runs/<model>/<run>/puzzles.csv`
+  `uv run oxidenet eval puzzles runs/<model>/<run>/best.pt --out runs/<model>/<run>/puzzles.csv`
   prints accuracy by puzzle rating (LoopNet: 1 iteration by default, `--iterations N` for others). Starts from the FEN, not
   the PGN, so the network doesn't see the game's earlier positions.
 - **Legality**: does the network know the rules without the legal-move mask? The policy is read
@@ -40,7 +59,7 @@ Val numbers are from `best.pt` (lowest validation loss), on at most 200 validati
   legal share of the top 5, over positions with at least 5 legal moves. MLP: the policy head.
   LoopNet: its bilinear prior (iteration 0, from the squares alone), since its final policy only
   scores the legal moves it is given. OTB positions come from the run's held-out games.
-  `uv run python -m oxidenet.legality runs/<model>/<run>/best.pt --data output/sample.oxg --positions 5000`
+  `uv run oxidenet eval legality runs/<model>/<run>/best.pt --data data/sample.oxg --positions 5000`
 
 ## Models
 

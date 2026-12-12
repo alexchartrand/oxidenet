@@ -10,7 +10,7 @@
 # Environment: CONCURRENCY (default 2) games at once, ENGINE_ARGS extra oxidenet-uci arguments
 # (e.g. "--iterations 8").
 #
-# Needs Stockfish and cutechess-cli in ~/.local/opt (see the README), and BayesElo for the rating.
+# Needs Stockfish and cutechess-cli in ~/.local/opt (scripts/setup_eval.sh), and BayesElo for the rating.
 set -euo pipefail
 
 ELO=${1:?usage: elo_match.sh ELO [GAMES] [CHECKPOINT]}
