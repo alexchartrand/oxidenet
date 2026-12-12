@@ -4,10 +4,10 @@
 # Keys are the command-line flags without the dashes; flags given on the command line win.
 
 # --- Data ---
-data: output/otb.oxg
+data: data/otb.oxg
 # Tablebase-perfect mating games (endgame-gen), not in the 2026-12-07 run; null removes them.
 # They also give the moves-left head its mate examples (OTB games rarely end in mate).
-endgames: output/endgames.oxg
+endgames: data/endgames.oxg
 endgame-fraction: 0.07          # share of every training batch taken from `endgames`
 min-elo: 2100
 val-fraction: 0.02

@@ -10,15 +10,15 @@ wheels/
 .venv
 
 # Rust
-target/
+/target/
 *.so
 *.pyd
 
-# Converted training data
-output/
+# Games, puzzles and tablebases
+/data/
 
 # Training runs
-runs/
+/runs/
 
 # Reference papers (local only)
-docs/
+/docs/papers/

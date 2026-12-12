@@ -152,9 +152,9 @@ def test_think_and_selfplay_samples() -> None:
     ],
 )
 def test_main_thinknet_generation_and_ablation(tmp_path, extra: list[str]) -> None:
-    tables = Path("output/tablebases")
+    tables = Path("data/tablebases")
     if not (tables / "KQvK.dtm").exists():
-        pytest.skip("no tablebases in output/tablebases (rust/tools/dtm-build)")
+        pytest.skip("no tablebases in data/tablebases (tools/dtm-build)")
     main(
         [
             "--tablebases",

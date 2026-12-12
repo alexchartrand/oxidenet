@@ -171,9 +171,9 @@ def test_value_metrics_keys(tb: Tablebase) -> None:
 
 
 def test_main_runs_a_generation(tmp_path) -> None:
-    tables = Path("output/tablebases")
+    tables = Path("data/tablebases")
     if not (tables / "KQvK.dtm").exists():
-        pytest.skip("no tablebases in output/tablebases (rust/tools/dtm-build)")
+        pytest.skip("no tablebases in data/tablebases (tools/dtm-build)")
     main(
         [
             "--tablebases",

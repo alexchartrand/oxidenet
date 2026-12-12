@@ -1,15 +1,15 @@
 # CLAUDE.md
 
-## Data: use `output/sample.oxg`, never `output/otb.oxg`
+## Data: use `data/sample.oxg`, never `data/otb.oxg`
 
-- For any local test, training run, benchmark or experiment, use `output/sample.oxg`.
+- For any local test, training run, benchmark or experiment, use `data/sample.oxg`.
   It holds about 200k games (~37 MB).
-- `output/otb.oxg` is the full database (~2.3 GB). Don't open, read, `cat`, memory-map
+- `data/otb.oxg` is the full database (~2.3 GB). Don't open, read, `cat`, memory-map
   or train on it on this machine. It's meant for the GPU.ai training instance only.
-- `oxidenet.main` defaults to `--data output/otb.oxg`, so always pass
-  `--data output/sample.oxg` explicitly.
+- `oxidenet.main` defaults to `--data data/otb.oxg`, so always pass
+  `--data data/sample.oxg` explicitly.
 - To rebuild the sample:
-  `cargo run --release -p scid-convert --manifest-path rust/Cargo.toml -- <db.si5> output/sample.oxg --limit 200000`
+  `cargo run --release -p scid-convert -- <db.si5> data/sample.oxg --limit 200000`
 
 ## Memory: this runs in WSL with only ~10 GB of RAM
 
@@ -19,7 +19,7 @@ the whole editor session with it, and heavy swapping makes everything crawl. Kee
 command small:
 
 - **Training / model runs**: use small settings, e.g.
-  `uv run python -m oxidenet.main --data output/sample.oxg --epochs 1 --batch-size 256 --max-val-batches 10 --num-workers 0`.
+  `uv run python -m oxidenet.main --data data/sample.oxg --epochs 1 --batch-size 256 --max-val-batches 10 --num-workers 0`.
   Keep `--num-workers 0` (each worker is a full extra process). Keep models small
   (`--hidden`, `--depth`) unless asked otherwise.
 - **Tests**: run the relevant test file or test (`uv run pytest tests/test_data.py -x`)
@@ -46,7 +46,7 @@ skill). It is not on GCP: don't use `gcloud`.
 - Configs for full runs are in `configs/*.yaml`, e.g.
   `uv run python -m oxidenet.main --config configs/loopnet-step2.yaml`.
 - Copy data files to the instance with scp/rsync, taking the host and port from
-  `gpu instances ssh <id> --print`, e.g. `scp -P <port> output/endgames.oxg <user>@<host>:~/oxidenet/output/`.
+  `gpu instances ssh <id> --print`, e.g. `scp -P <port> data/endgames.oxg <user>@<host>:~/oxidenet/data/`.
 - Run remote commands with `gpu instances ssh <id> -- '<cmd>'`.
 - Creating instances, deploys and jobs costs money: never run one without the user's explicit OK
   after they've seen the hourly price. Never delete an instance the user didn't ask to touch.

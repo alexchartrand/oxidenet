@@ -1,0 +1,11 @@
+[workspace]
+# The chess core plus offline tools. Tools are separate crates so their dependencies
+# (e.g. the GPL SCID reader) never link into the Python extension, `oxidenet._core`.
+resolver = "3"
+members = ["core", "tools/scid-convert", "tools/dtm-build", "tools/endgame-gen"]
+default-members = ["core"]
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"

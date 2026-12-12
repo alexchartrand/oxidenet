@@ -1,8 +1,8 @@
 """Usage: uv run python scripts/build_puzzle_set.py <lichess_db_puzzle.csv[.zst]> <out_dir> [options]
 
-The puzzle training set for ThinkNet (backlog.md, step 3): Lichess's puzzle database (CC0,
+The puzzle training set for ThinkNet (docs/backlog.md, step 3): Lichess's puzzle database (CC0,
 https://database.lichess.org/lichess_db_puzzle.csv.zst) without DeepMind's 10k evaluation puzzles
-(output/puzzles.csv, removed by PuzzleId and by FEN), shuffled, split into
+(data/puzzles.csv, removed by PuzzleId and by FEN), shuffled, split into
 
     <out_dir>/puzzles-train.csv     the rest
     <out_dir>/puzzles-heldout.csv   --heldout puzzles, for validation during training
@@ -80,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("source", type=Path, help="lichess_db_puzzle.csv or .csv.zst")
     p.add_argument("out_dir", type=Path)
-    p.add_argument("--exclude", type=Path, default=Path("output/puzzles.csv"), help="the evaluation puzzles")
+    p.add_argument("--exclude", type=Path, default=Path("data/puzzles.csv"), help="the evaluation puzzles")
     p.add_argument("--heldout", type=int, default=5000)
     p.add_argument("--max-rating-deviation", type=int, default=100)
     p.add_argument("--min-plays", type=int, default=100)

@@ -3,7 +3,7 @@
 A deep learning chess engine with a Rust bitboard core exposed to Python.
 
 - `rust/`: bitboard move generation, Zobrist hashing, board encoding (built as `oxidenet._core` via maturin)
-- `rust/tools/scid-convert`: converts SCID databases (.si4/.si5) into `.oxg` game files (format in `rust/src/gamefile.rs`). GPL-licensed because it links `chess-scid-rw`; run with `cargo run --release -p scid-convert --manifest-path rust/Cargo.toml -- <db.si5> <out.oxg>`
+- `tools/scid-convert`: converts SCID databases (.si4/.si5) into `.oxg` game files (format in `core/src/gamefile.rs`). GPL-licensed because it links `chess-scid-rw`; run with `cargo run --release -p scid-convert -- <db.si5> <out.oxg>`
 - `src/oxidenet/game.py`: Python wrapper around the Rust core
 - `src/oxidenet/data.py`: training batches from `.oxg` files (`PositionSet`, `iter_batches`, and `OxgDataset` for a PyTorch `DataLoader`)
 - `src/oxidenet/models`: network architectures (`MLP`)
@@ -15,7 +15,7 @@ A deep learning chess engine with a Rust bitboard core exposed to Python.
 uv sync --extra cpu      # dev machine: CPU-only PyTorch
 uv sync --extra cu132    # training machine: PyTorch with CUDA 13.2
 uv run pytest
-cargo bench --manifest-path rust/Cargo.toml
+cargo bench
 ```
 
 ## GPU instance setup
@@ -32,13 +32,13 @@ It installs Rust, uv and the CUDA PyTorch environment. Then copy the training da
 machine with scp, taking the host and port from `gpu instances ssh <id> --print`:
 
 ```sh
-scp -P <port> output/otb.oxg output/endgames.oxg <user>@<host>:~/oxidenet/output/
+scp -P <port> data/otb.oxg data/endgames.oxg <user>@<host>:~/oxidenet/data/
 ```
 
 Before training, load the data into the OS page cache (again after every reboot):
 
 ```sh
-cat output/*.oxg > /dev/null
+cat data/*.oxg > /dev/null
 ```
 
 Training reads `.oxg` files through a memory map in shuffled order, i.e. one random 4 KB read per
@@ -50,7 +50,7 @@ fit in free RAM (`free -h`); otherwise put it on a local SSD.
 ## Training
 
 ```sh
-uv run python -m oxidenet.main --data output/otb.oxg --epochs 10
+uv run python -m oxidenet.main --data data/otb.oxg --epochs 10
 ```
 
 Trains the network to predict the move played in each position (policy head) and the game's
@@ -80,7 +80,7 @@ learning rate jumps back up a little.
 
 | Option | Default | Description |
 |---|---|---|
-| `--data PATH` | `output/otb.oxg` | `.oxg` game file to train on |
+| `--data PATH` | `data/otb.oxg` | `.oxg` game file to train on |
 | `--out DIR` | `runs/<timestamp>` | run directory (when resuming: the checkpoint's directory) |
 | `--epochs N` | `10` | total epochs, counting those already done when resuming |
 | `--batch-size N` | `1024` | positions per batch |

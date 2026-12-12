@@ -31,9 +31,9 @@ requires = ["maturin>=1.16,<2"]
 build-backend = "maturin"
 
 [tool.maturin]
-# Rust crate lives in rust/, Python package in src/oxidenet; extension installs as oxidenet._core.
-manifest-path = "rust/Cargo.toml"
-python-source = "src"
+# The Rust crate in core/ is built as the extension oxidenet._core, next to the Python package oxidenet/.
+manifest-path = "core/Cargo.toml"
+python-source = "."
 module-name = "oxidenet._core"
 
 [tool.ruff]
@@ -55,8 +55,9 @@ ignore = [
 # Rebuild the extension on `uv run`/`uv sync` when Rust sources change.
 cache-keys = [
     { file = "pyproject.toml" },
-    { file = "rust/Cargo.toml" },
-    { file = "rust/src/**/*.rs" },
+    { file = "Cargo.toml" },
+    { file = "core/Cargo.toml" },
+    { file = "core/src/**/*.rs" },
 ]
 conflicts = [[{ extra = "cpu" }, { extra = "cu132" }]]
 

@@ -9,7 +9,7 @@
             "python": "${workspaceFolder}/.venv/bin/python",
             "cwd": "${workspaceFolder}",
             "args": [
-                "--data", "output/sample.oxg",
+                "--data", "data/sample.oxg",
                 "--model", "loopnet",
                 "--batch-size", "2",
                 "--epochs", "1",
@@ -31,11 +31,11 @@
             "request": "launch",
             "name": "Debug unit tests",
             "cargo": {
-                "args": ["test", "--no-run", "--lib", "--manifest-path", "rust/Cargo.toml"],
+                "args": ["test", "--no-run", "--lib", "-p", "oxidenet-core"],
                 "filter": { "kind": "lib" }
             },
             "args": [],
-            "cwd": "${workspaceFolder}/rust"
+            "cwd": "${workspaceFolder}/core"
         }
     ]
 }

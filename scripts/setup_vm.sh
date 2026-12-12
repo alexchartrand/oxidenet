@@ -5,7 +5,7 @@
 #   scripts/setup_vm.sh
 #
 # Installs system packages, Rust and uv, and the Python environment with CUDA PyTorch.
-# Copy the training data into output/ separately. Safe to re-run.
+# Copy the training data into data/ separately. Safe to re-run.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -48,16 +48,16 @@ fi
 
 step "Python environment (PyTorch cu132 + Rust extension)"
 uv sync --extra cu132
-mkdir -p output
+mkdir -p data
 
 step "Check"
 uv run python -c "import torch; print('torch', torch.__version__, '| CUDA available:', torch.cuda.is_available(), '|', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'no GPU')"
-ls -lh output/*.oxg 2>/dev/null || echo "no .oxg in output/ yet: copy one there from your computer"
+ls -lh data/*.oxg 2>/dev/null || echo "no .oxg in data/ yet: copy one there from your computer"
 
 cat <<'EOF'
 
 Done. Start training in tmux so it survives SSH disconnects:
   tmux new -s train
-  uv run python -m oxidenet.main --data output/otb.oxg --epochs 10
+  uv run python -m oxidenet.main --data data/otb.oxg --epochs 10
 (detach: Ctrl-b d, reattach: tmux attach -t train)
 EOF
