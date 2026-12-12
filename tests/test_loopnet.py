@@ -15,11 +15,13 @@ from oxidenet.engine import Engine
 from oxidenet.engine.uci import uci_loop
 from oxidenet.game import NUM_PLANES, POLICY_SIZE, Game
 from oxidenet.models import LoopNet, build_model
-from oxidenet.models.loopnet import move_tables
+from oxidenet.models.loopnet import move_tables, pad_legal
 from oxidenet.training import Trainer, compute_losses
 
 # Promotions (with captures) for both sides: white b7 takes a8 / c8 or pushes, black g2 takes h1 or pushes.
 PROMOTIONS = "r1n1k3/1P6/8/8/8/8/6p1/4K2R {} K - 0 1"
+# 218 legal moves, the most any legal position has.
+MANY_MOVES = "R6R/3Q4/1Q4Q1/4Q3/2Q4Q/Q4Q2/pp1Q4/kBNN1KB1 w - - 0 1"
 
 
 def small_net(iterations: int = 3, moves_left: bool = True) -> LoopNet:
@@ -84,6 +86,23 @@ def test_padding_does_not_change_the_output(iterations: int) -> None:
     alone = net(x[:1], legal[:1], iterations)
     for b, a in zip(batched, alone):
         torch.testing.assert_close(b[:1], a, rtol=1e-4, atol=1e-5)
+
+
+def test_many_legal_moves_in_a_batch() -> None:
+    # Above 65 moves, an unsorted topk on CPU doesn't put the legal moves first.
+    torch.manual_seed(0)
+    x, legal = inputs(Game().fen(), MANY_MOVES, PROMOTIONS.format("w"), PROMOTIONS.format("b"))
+    assert legal.sum(1).tolist()[:2] == [20, 218]
+    idx, pad = pad_legal(legal)
+    assert torch.equal(legal.gather(1, idx), ~pad)
+
+    net = small_net().eval()
+    policy, value, moves_left = net(x, legal)
+    assert torch.equal(torch.isfinite(policy), legal)
+    for i in range(len(x)):
+        alone = net(x[i : i + 1], legal[i : i + 1])
+        for b, a in zip((policy, value, moves_left), alone):
+            torch.testing.assert_close(b[i : i + 1], a, rtol=1e-4, atol=1e-5)
 
 
 @pytest.mark.parametrize("training", [False, True])

@@ -29,7 +29,7 @@ from torch import nn, optim
 
 from oxidenet.game import POLICY_SIZE
 
-from .loopnet import LoopNet, _layer
+from .loopnet import LoopNet, _layer, pad_legal
 
 NONE, ROOT_WINS, DRAWN, ROOT_LOSES = 0, 1, 2, 3
 """Line results, from the root side to move's point of view: the line goes on, or ended by the rules there."""
@@ -160,10 +160,7 @@ class ThinkNet(nn.Module):
         Same computation as `LoopNet.refine` for its last iteration."""
         b = self.base
         h = b.squares(x)
-        counts = legal.sum(1)
-        m = max(int(counts.max()), 1)
-        idx = legal.float().topk(m, dim=1, sorted=False).indices
-        pad = torch.arange(m, device=x.device) >= counts[:, None]
+        idx, pad = pad_legal(legal)
         s0 = torch.cat([h + b.token_type[0], self._move_tokens(h, idx) + b.token_type[1]], dim=1)
         key_pad = torch.cat([pad.new_zeros(x.shape[0], 64), pad], dim=1)
         z = s0

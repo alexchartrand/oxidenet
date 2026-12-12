@@ -47,6 +47,17 @@ def move_tables() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     return frm, to, promo
 
 
+def pad_legal(legal: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """(idx (N, M) policy indices of each position's legal moves, pad (N, M) True on the padding slots),
+    from the (N, POLICY_SIZE) bool mask, M the largest move count. Legal moves come first in each row."""
+    counts = legal.sum(1)
+    m = max(int(counts.max()), 1)
+    # sorted=True is needed: without it topk may return the m entries in any order, so padding (zeros)
+    # could come before legal moves (ones). On CPU that happens from m = 66.
+    idx = legal.float().topk(m, dim=1, sorted=True).indices
+    return idx, torch.arange(m, device=legal.device) >= counts[:, None]
+
+
 def _layer(dim: int, heads: int, ff_mult: int) -> nn.TransformerEncoderLayer:
     return nn.TransformerEncoderLayer(
         dim, heads, ff_mult * dim, dropout=0.0, activation="gelu", batch_first=True, norm_first=True
@@ -157,13 +168,12 @@ class LoopNet(nn.Module):
         # The move tokens are padded to the largest move count of each chunk. Sorting the batch by
         # move count first makes the chunks' counts similar, so far fewer padding tokens go through
         # the looped block (each position's result is unchanged: padding is masked out).
-        counts = legal.sum(1)
         chunks = max(1, min(self.loop_chunks, x.shape[0] // self.min_chunk_size))
         if chunks == 1:
-            outputs = self.refine(h, legal, counts, steps)
+            outputs = self.refine(h, legal, steps)
         else:
-            order = counts.argsort()
-            parts = [self.refine(h[c], legal[c], counts[c], steps) for c in order.tensor_split(chunks)]
+            order = legal.sum(1).argsort()
+            parts = [self.refine(h[c], legal[c], steps) for c in order.tensor_split(chunks)]
             inverse = order.argsort()
             outputs = tuple(
                 None if part[0] is None else torch.cat(part, dim=-2)[..., inverse, :] for part in zip(*parts)
@@ -174,7 +184,7 @@ class LoopNet(nn.Module):
         return policies, values, moves_left
 
     def refine(
-        self, h: torch.Tensor, legal: torch.Tensor, counts: torch.Tensor, steps: int
+        self, h: torch.Tensor, legal: torch.Tensor, steps: int
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """Looped refinement of the legal moves, from the encoded squares h (N, 64, dim).
 
@@ -182,10 +192,7 @@ class LoopNet(nn.Module):
         (steps + 1, N, 3) value logits and (steps + 1, N, POLICY_SIZE) moves-left (None without the head).
         Eval mode: only the last iteration, (1, N, ...)."""
         n = h.shape[0]
-        # Legal moves first, padded to the largest move count.
-        m = max(int(counts.max()), 1)
-        idx = legal.float().topk(m, dim=1, sorted=False).indices  # (N, M)
-        pad = torch.arange(m, device=h.device) >= counts[:, None]  # True: padding slot
+        idx, pad = pad_legal(legal)
 
         rows = torch.arange(n, device=h.device)[:, None]
         moves = (

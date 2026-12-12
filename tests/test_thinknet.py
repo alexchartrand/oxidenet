@@ -53,6 +53,19 @@ def test_prior_is_loopnet(iterations: int) -> None:
     torch.testing.assert_close(got_v, want_v)
 
 
+def test_prior_with_many_legal_moves_in_a_batch() -> None:
+    model = tiny_thinknet()
+    x, legal, games = roots([*FENS, "R6R/3Q4/1Q4Q1/4Q3/2Q4Q/Q4Q2/pp1Q4/kBNN1KB1 w - - 0 1"])
+    assert len(games[-1].legal_moves()) == 218
+    with torch.no_grad():
+        policy, value, _ = model(x, legal)
+        assert torch.equal(torch.isfinite(policy), legal)
+        for i in range(len(x)):
+            alone_p, alone_v, _ = model(x[i : i + 1], legal[i : i + 1])
+            torch.testing.assert_close(policy[i : i + 1], alone_p, rtol=1e-4, atol=1e-5)
+            torch.testing.assert_close(value[i : i + 1], alone_v, rtol=1e-4, atol=1e-5)
+
+
 def test_play_lines_follow_the_rules() -> None:
     model = tiny_thinknet()
     _, _, games = roots([MATE_IN_ONE])
