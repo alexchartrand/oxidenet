@@ -264,15 +264,59 @@ the move picker at play time (the reader picks).
 - [x] The optional sandbox check above (`branch_target_check.py` with the mean): the mean does not fix
   the sandbox's optimistic defender-root targets (bias stays at B = 1's level), the min does.
 
-#### Phase 2: the branch-backup A/B in training
+#### Phase 2a: fix the trainer before the A/B (GPU.ai, ~2-3 h)
 
-- [ ] Three runs from the same LoopNet, seed and roots: B = 1, `--branch 2` min, `--branch 2` mean.
-  Roots from OTB and puzzles, targets from the backup only (no puzzle labels yet).
+Pre-check on the throughput run's checkpoints (K = 4, D = 4, B = 2 mean, `--wide`; first 2000 puzzles,
+1024 held-out OTB roots): training with the phase 1 settings makes the LoopNet worse.
+
+| | Gen 0 (LoopNet) | Gen 1 | Gen 2 |
+|---|---|---|---|
+| Puzzles, prior | 72.8% | 68.9% | 66.5% |
+| Puzzles, thinker / without memory | 72.8% / 72.8% | 67.9% / 67.9% | 66.4% / 66.4% |
+| Top-1 vs human move, prior | 57.1% | 45.1% | 47.7% |
+| Mean V_prior on the held-out roots | +0.01 | +0.11 | +0.18 |
+
+Likely causes, to test: the policy target softmax(q / tau) ignores the prior (in quiet positions it
+ranks value noise); z is a max over noisy values, so it is biased upwards and feeds back; the prior
+distills a reader that has learned nothing yet.
+
+- [x] **Trainer options** (`thinktrain`, with tests): policy target proportional to prior x exp(q / tau);
+  z = the mean of q under the policy target instead of the max; reader-only warm-up (the LoopNet
+  frozen for the first generations).
+- [x] **Log a generation 0 row and the mean V_prior** (the drift z - V_prior hides the inflation: V_prior
+  rises towards z).
+- [x] **Target check without training:** puzzle accuracy and human top-1 of the new target's argmax for
+  a few tau, against the prior (73.3%) and the old target (85.2%); bias of z against V_prior.
+  Done (`scripts/target_tau_check.py`): prior x exp(q / 0.2) 89.1% on puzzles, human top-1 60.6% (prior
+  57.7%, old target 32.8%), z bias +0.024 (max: +0.129). Tau 0.2 for the pilots.
+- [x] **Pilots** of 4-5 generations, B = 2 mean: warm-up alone, then warm-up + the new targets.
+  Done (results.md): the new targets fix the policy (prior 78.9%, thinker 82.4% on 2000 puzzles); the
+  value still inflates (+0.09 after 3 unfrozen generations), also with `--result-weight 1` (+0.08).
+- [x] **Stop the value inflation.** Anchors on 512 fresh OTB positions per step (`--anchor-batch 512`) stop the
+  memorising but not the drift (V_prior +0.09 at generation 5). Without puzzle roots (their z averages
+  ~+0.7) the drift mostly goes, but so does the puzzle gain (thinker 71.8%). Puzzle roots for the policies
+  only (`--no-puzzle-value`) keep both: no trend over 10 generations (+0.01 to +0.05).
+- [x] Go to 2b: the criteria are met by pilot-policypuzzles at generation 10 (2000 puzzles): prior 79.0% (LoopNet
+  72.8%), thinker 85.6%, without memory 79.7%, mean V_prior +0.033 (LoopNet +0.014) without a trend.
+- [ ] Optional: the WDL encoding of z teaches a balanced position as a sure draw; may be why the held-out
+  result loss stays above the LoopNet's (0.91 vs 0.84).
+
+#### Phase 2b: the branch-backup A/B in training (GPU.ai, ~5-7 h)
+
+- [ ] Three runs, one after the other, from the same LoopNet, seed and roots, with 2a's settings: B = 1,
+  `--branch 2` min, `--branch 2` mean. 20 generations each, 25% puzzle roots, targets from the backup
+  only (no puzzle labels yet).
+  Settings: `--target-prior --value-target mean --tau 0.2 --freeze-prior 2 --result-weight 1 --anchor-batch 512
+  --puzzle-fraction 0.25 --no-puzzle-value --eval-every 5` (~1 h 30 per run at B = 2). Needs a new GPU.ai
+  instance (thinknet-day is closed): `otb.oxg`, `puzzles-train.csv` and the LoopNet to copy there.
 - [ ] Per run: puzzle accuracy (DeepMind 10k) of the prior and of the thinker at D = 1, 2, 4, 8;
-  memory dropped; read with B = 1 vs the run's B; `chess_branch_check.py` extended to ThinkNet
-  targets (z bias, argmax regret against Stockfish). Watch for backup-wide's failure: only the
-  trained D works, z drifts over generations, value correlation with Stockfish falls.
-- [ ] Pass: the thinker beats the prior, dropping the memory hurts, D = 4 beats D = 1.
+  memory dropped; the B = 2 runs also read with B = 1.
+- [ ] `chess_branch_check.py` extended to ThinkNet: the thinker's own move (regret against Stockfish) and
+  z against Stockfish's E directly (its z - ref compares two maxes, so it can't see the inflation).
+  Reuse the 3000 analysed roots. Watch for backup-wide's failure: only the trained D works, z drifts
+  over generations, value correlation with Stockfish falls.
+- [ ] Pass: the thinker beats the prior, dropping the memory hurts, D = 4 beats D = 1, and the prior
+  doesn't fall below the LoopNet. One seed each: gaps under ~1 point are a tie, then take the mean.
 
 #### Phase 3: puzzle labels
 

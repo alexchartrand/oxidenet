@@ -173,6 +173,8 @@ class Position:
     """ThinkNet: the root's lines (a `thinker.LineArrays` for this position alone), else None."""
     budget_policy: np.ndarray | None = None
     """ThinkNet: the final policy (n_moves,) of the thinker with the bigger budget, if requested."""
+    prior_logits: np.ndarray | None = None
+    """The prior's logits (n_moves,), if the backup's policy target keeps the prior (`targets.policy_targets`)."""
 
 
 @dataclass

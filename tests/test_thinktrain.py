@@ -12,7 +12,7 @@ from oxidenet.models import ThinkNet, build_model, thinknet_from_loopnet  # noqa
 from oxidenet.sandbox.actor import dense_legal  # noqa: E402
 from oxidenet.sandbox.buffer import to_batch  # noqa: E402
 from oxidenet.sandbox.thinker import per_slot  # noqa: E402
-from oxidenet.thinktrain import OTB, PUZZLE, OtbRoots, Root, main, puzzle_roots, root_samples, train_losses  # noqa: E402
+from oxidenet.thinktrain import OTB, PUZZLE, OtbRoots, Root, anchor_losses, main, puzzle_roots, root_samples, train_losses  # noqa: E402
 
 
 def _move(frm: int, to: int) -> int:
@@ -97,6 +97,13 @@ def test_root_samples_and_losses(oxg: Path, loopnet: Path, branch_backup: str) -
     sum(losses.values()).backward()
     assert all(torch.isfinite(v) for v in losses.values())
     assert model.reader_move[1].weight.grad is not None
+    # Without the puzzles' values, the value losses are those of the OTB roots alone.
+    with torch.no_grad():
+        no_puzzle, _ = train_losses(model, batch, "cpu", branch=2, puzzle_value=False)
+        otb_only, _ = train_losses(model, to_batch(samples, np.arange(6)), "cpu", branch=2)
+    for k in ("prior_value", "final_value"):
+        torch.testing.assert_close(no_puzzle[k], otb_only[k], rtol=1e-4, atol=1e-5)
+    torch.testing.assert_close(no_puzzle["final_policy"], losses["final_policy"].detach(), rtol=1e-4, atol=1e-5)
     # A new reader is the identity on the prior: same top move, and the prior distills itself.
     torch.testing.assert_close(stats["prior_top1"], stats["final_top1"])
     # With the prior's own top moves as labels, top-1 is 1 everywhere.
@@ -105,6 +112,58 @@ def test_root_samples_and_losses(oxg: Path, loopnet: Path, branch_backup: str) -
         batch["move"] = per_slot(prior, batch["slots"]).argmax(-1)
         _, stats = train_losses(model, batch, "cpu", branch=2)
     assert stats["prior_top1"].tolist() == [1.0] * len(samples)
+
+
+def test_prior_target_and_mean_value(oxg: Path, loopnet: Path) -> None:
+    model = tiny_thinknet(loopnet)
+    roots = OtbRoots(oxg, min_elo=0, split="train", val_fraction=0.5, min_ply=2).sample(6, np.random.default_rng(1))
+    roots.append(Root(Game("6k1/p4ppp/8/8/8/8/p7/1RR3K1 w - - 0 1"), "b1b8", 0.0, PUZZLE))
+    think = dict(lines=2, depth=2, branch=2, wide=True, gamma=1.0, branch_backup="mean", repetition=2, device="cpu")
+    new = root_samples(model, roots, tau=0.05, target_prior=True, value_target="mean", **think)
+    old = root_samples(model, roots, tau=0.05, **think)
+    with torch.no_grad():
+        planes, slots = torch.from_numpy(new.planes).float(), torch.from_numpy(new.slots.astype(np.int64))
+        prior = torch.softmax(per_slot(model(planes, dense_legal(slots))[0], slots), -1).numpy()
+    # The old target times the prior, renormalised.
+    expected = old.backup_policy * prior
+    np.testing.assert_allclose(new.backup_policy, expected / expected.sum(1, keepdims=True), atol=1e-4)
+    # z is a mean of q: at most the max, which the old target keeps.
+    np.testing.assert_allclose(new.backup_value, old.backup_value, atol=1e-6)
+    assert (new.value <= new.backup_value + 1e-6).all() and (new.value < new.backup_value - 1e-6).any()
+    # A huge tau says nothing about the moves: the target is the prior.
+    flat = root_samples(model, roots, tau=1e6, target_prior=True, **think)
+    np.testing.assert_allclose(flat.backup_policy, prior, atol=1e-4)
+
+
+def test_anchor_losses_match_the_roots_anchors(oxg: Path, loopnet: Path) -> None:
+    model = tiny_thinknet(loopnet)
+    otb = OtbRoots(oxg, min_elo=0, split="train", val_fraction=0.5, min_ply=0)
+    n = 5
+    # The same positions as roots: the rng draws the anchor's indices.
+    idx = np.sort(np.random.default_rng(3).integers(0, len(otb.positions), n)).astype(np.uint64)
+    results = otb.positions.get_batch(idx)[4]
+    roots = [Root(g, m, float(r), OTB) for (g, m), r in zip(otb.positions.games(idx.tolist()), results)]
+    samples = root_samples(model, roots, lines=2, depth=2, branch=1, wide=True, gamma=1.0, tau=0.05,
+                           branch_backup="min", repetition=2, device="cpu")  # fmt: skip
+    with torch.no_grad():
+        losses, _ = train_losses(model, to_batch(samples, np.arange(n)), "cpu", branch=1)
+        anchors = anchor_losses(model, otb.positions, n, np.random.default_rng(3), "cpu")
+    for k in ("human", "result"):
+        torch.testing.assert_close(anchors[k], losses[k], rtol=1e-4, atol=1e-5)
+
+
+def test_freeze_prior_trains_the_reader_only(tmp_path: Path, oxg: Path, loopnet: Path) -> None:
+    out = tmp_path / "run"
+    main(["--init-from", str(loopnet), "--out", str(out), "--data", str(oxg), "--min-elo", "0", "--val-fraction", "0.5",
+          "--min-ply", "2", "--roots", "8", "--train-steps", "2", "--batch-size", "4", "--eval-roots", "4", "--lines", "2",
+          "--line-depth", "2", "--reader-layers", "1", "--generations", "2", "--freeze-prior", "1", "--wide",
+          "--target-prior", "--value-target", "mean", "--anchor-batch", "4"])  # fmt: skip
+    start = torch.load(loopnet, weights_only=False)["model"]
+    gens = [torch.load(out / f"gen-00{g}.pt", weights_only=False)["model"] for g in (1, 2)]
+    base = [k for k in gens[0] if k.startswith("base.")]
+    assert base and all(torch.equal(gens[0][k], start[k.removeprefix("base.")]) for k in base)
+    assert any(not torch.equal(gens[0][k], gens[1][k]) for k in base)  # trains again in generation 2
+    assert gens[0]["reader_move.1.weight"].abs().sum() > 0
 
 
 def test_main_runs_and_continues(tmp_path: Path, oxg: Path, loopnet: Path) -> None:
@@ -119,7 +178,9 @@ def test_main_runs_and_continues(tmp_path: Path, oxg: Path, loopnet: Path) -> No
               "--puzzle-fraction", "0.25", "--eval-puzzles", str(puzzles), "--puzzle-weight", "0.5"]
     main(["--init-from", str(loopnet), "--out", str(out), "--generations", "2", "--reader-layers", "1", *common])
     rows = [json.loads(line) for line in (out / "metrics.jsonl").read_text().splitlines()]
-    assert len(rows) == 2 and "val/drift" in rows[0] and "puzzles/thinker_nomem" in rows[0]
+    assert [r["generation"] for r in rows] == [0, 1, 2]  # generation 0: before training
+    assert all({"val/drift", "val/v_prior", "puzzles/thinker_nomem"} <= r.keys() for r in rows)
+    assert "train/loss" not in rows[0] and "train/loss" in rows[1]
     model = load_model(out / "gen-002.pt")
     assert isinstance(model, ThinkNet) and len(model.reader) == 1
 

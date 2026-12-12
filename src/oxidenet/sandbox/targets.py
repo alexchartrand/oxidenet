@@ -33,9 +33,11 @@ def nstep_returns(values: np.ndarray, end_value: float, gamma: float, n: int) ->
     return ((-gamma) ** k * v[t + k]).astype(np.float32)
 
 
-def policy_targets(q: np.ndarray, tau: float) -> np.ndarray:
-    """The 1-ply policy-improvement target softmax(q / tau) over a position's legal moves."""
-    z = q / tau
+def policy_targets(q: np.ndarray, tau: float, prior_logits: np.ndarray | None = None) -> np.ndarray:
+    """The policy-improvement target over a position's legal moves: softmax(q / tau), or with the prior's
+    logits for the same moves, proportional to prior * exp(q / tau) (where the values say nothing, the
+    target is the prior)."""
+    z = q / tau if prior_logits is None else prior_logits + q / tau
     z = np.exp(z - z.max())
     return (z / z.sum()).astype(np.float32)
 

@@ -50,7 +50,7 @@ class Samples:
     aligned with the slots (zeros if not recorded). Full width at ply 1 (width W = MAX_MOVES, else 0):
     child_value (N, W) float16 and child_result (N, W) int8, aligned with the slots. The lines' D-ply
     backup (`targets.line_backup`; the 1-ply values without lines): backup_policy (N, MAX_MOVES)
-    float32, softmax(q_backup / tau), and backup_value (N,) float32, max q_backup. Full-chess roots
+    float32, softmax(q_backup / tau) (times the prior if `make_samples` is given it), and backup_value (N,) float32, max q_backup. Full-chess roots
     (`oxidenet.thinktrain`; zeros in self-play): result (N,) float32, the game's result for the side to
     move (1 / 0 / -1), and source (N,) int8, where the root comes from (`thinktrain.OTB` / `PUZZLE`)."""
 
@@ -119,8 +119,11 @@ def make_samples(
     - "nstep": n-step TD along the game,
     - "max": the 1-ply backup max_a q(a) over every legal move,
     - "backup": max_a of the lines' D-ply backup (the 1-ply q for moves without lines; "max" without lines),
-      the opponent's branches combined by `branch_backup` ("min" or the prior-weighted "mean").
-    Policy target: softmax(q / tau) over every legal move. Policy-gradient advantage: the one-step
+      the opponent's branches combined by `branch_backup` ("min" or the prior-weighted "mean"),
+    - "backup-mean": the mean of the same backup under its policy target (`backup_policy`), without the
+      upward bias of a max over noisy values.
+    Policy target: softmax(q / tau) over every legal move; the backup's is proportional to
+    prior * exp(q_backup / tau) at the positions with `prior_logits`. Policy-gradient advantage: the one-step
     q(move) - V(s), i.e. -gamma * V(s') (exact at a game end) minus the actor's V(s)."""
     parts = []
     for traj in trajs:
@@ -135,9 +138,12 @@ def make_samples(
             else p.q
             for p in traj.positions
         ]
+        backup_p = [policy_targets(q, tau, p.prior_logits) for q, p in zip(backup_q, traj.positions)]
         values = np.array([p.value for p in traj.positions], dtype=np.float32)
         if value_target == "backup":
             v = np.array([q.max() for q in backup_q], dtype=np.float32)
+        elif value_target == "backup-mean":
+            v = np.array([(p * q).sum() for p, q in zip(backup_p, backup_q)], dtype=np.float32).clip(-1, 1)
         elif value_target == "td":
             v = lambda_returns(values, traj.end_value, gamma, lam)
         elif value_target == "nstep":
@@ -151,7 +157,7 @@ def make_samples(
         backup = np.zeros((T, MAX_MOVES), np.float32)
         for row, p in enumerate(traj.positions):
             policy[row, : len(p.q)] = policy_targets(p.q, tau)
-            backup[row, : len(p.q)] = policy_targets(backup_q[row], tau)
+            backup[row, : len(p.q)] = backup_p[row]
             if p.budget_policy is not None:
                 budget[row, : len(p.budget_policy)] = p.budget_policy
         if traj.positions[0].lines is not None:

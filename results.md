@@ -682,6 +682,88 @@ sandbox, so the weighted mean stays close to that line. The argmax is about as g
 the refutation is a real one the prior misses; the mean fits real chess, where the line ends'
 differences are mostly noise. On puzzles, which sit between the two, the mean still wins.
 
+### Phase 2a: fixing the trainer (2026-12-11, GPU.ai RTX 3090)
+
+All with K = 4, D = 4, B = 2 mean, `--wide`, d512, from LoopNet 20261208-204016. Puzzles: the first 2000 of
+DeepMind's 10k; validation: 1024 held-out OTB roots. One seed each.
+
+**Phase 1's settings make the network worse** (the throughput run's checkpoints, policy target
+softmax(q / 0.05), z = max q): after 2 generations the prior falls from 72.8% to 66.5% on puzzles, its
+top-1 on the human move from 57.1% to 47.7%, the thinker is at its no-memory level (66.4%), and the mean
+V_prior rises from +0.01 to +0.18.
+
+**Targets compared without training** (`scripts/target_tau_check.py`, `runs/phase2a/target_tau.json`; 10k
+puzzles, 4096 held-out OTB roots; the same q_backup in every row):
+
+| Policy target | Puzzles (argmax) | Human top-1 | CE human move | KL from prior | z mean - V_prior |
+|---|---|---|---|---|---|
+| prior | 73.3% | 57.7% | 1.203 | 0 | |
+| softmax(q / 0.05) | 85.2% | 32.8% | 3.231 | 3.415 | +0.099 |
+| softmax(q / 0.2) | 85.2% | 32.8% | 2.486 | 3.533 | -0.056 |
+| prior x exp(q / 0.02) | 87.1% | 47.7% | 4.696 | 1.733 | +0.110 |
+| prior x exp(q / 0.05) | 88.6% | 55.9% | 1.988 | 0.710 | +0.077 |
+| prior x exp(q / 0.1) | 89.4% | 59.4% | 1.362 | 0.322 | +0.051 |
+| prior x exp(q / 0.2) | 89.1% | 60.6% | 1.180 | 0.132 | +0.024 |
+| prior x exp(q / 0.4) | 87.7% | 60.4% | 1.153 | 0.045 | +0.001 |
+
+z = max q is +0.129 above V_prior in every row.
+
+**Pilots** (5 generations of 4096 roots, 25% of them puzzles, and 200 steps of 128; the LoopNet frozen for
+generations 1-2; generation 5 below, `runs/phase2a/`):
+
+| | Gen 0 | pilot-warmup | pilot-new | pilot-result1 |
+|---|---|---|---|---|
+| Targets | | softmax(q / 0.05), max | prior x exp(q / 0.2), mean | as pilot-new |
+| `--result-weight` | | 0.1 | 0.1 | 1.0 |
+| Puzzles, prior | 72.8% | 76.4% | 78.9% | 79.7% |
+| Puzzles, thinker | 72.8% | 77.6% | 82.4% | 81.9% |
+| Puzzles, thinker without memory | 72.8% | 75.6% | 80.2% | 80.0% |
+| Prior top-1 vs human move | 57.1% | 49.0% | 56.4% | 56.5% |
+| Mean V_prior, generations 3 / 4 / 5 | +0.014 | +0.154 / +0.188 / +0.245 | +0.046 / +0.074 / +0.090 | +0.023 / +0.001 / +0.082 |
+| Result loss of V_prior, train / held-out | 0.84 held-out | 1.14 / 1.19 | 1.06 / 1.21 | 0.64 / 1.04 |
+| Human-move loss, train / held-out | 1.18 held-out | 1.53 / 1.62 | 1.02 / 1.28 | 1.08 / 1.28 |
+
+- **The target must keep the prior.** softmax(q / tau) throws away what the LoopNet knows and ranks value
+  noise in quiet positions (human top-1 32.8%). prior x exp(q / tau) beats both the prior and the old
+  target on puzzles, and the prior on human moves too. Trained on it, the prior gains 6-7 points on
+  puzzles with human top-1 within a point.
+- **The warm-up alone isn't enough:** with the old targets human top-1 falls as soon as the LoopNet is
+  unfrozen. The new targets were not run without the warm-up.
+- **The memory is read, but adds little so far:** +1.9 to +2.2 points over no memory (2000 puzzles).
+- **The value still inflates**, and more weight on the game results doesn't stop it: the network memorises
+  the results of the few thousand roots it reuses (train 0.64, held-out 1.04, worse than the LoopNet's
+  0.84). The human-move anchor overfits too. Hence `--anchor-batch`: both anchors on fresh OTB positions.
+- **Fresh anchors stop the memorising, not the drift** (pilot-anchor512: pilot-result1 with `--anchor-batch
+  512`). Generation 5: result loss 0.93 train / 0.91 held-out, human-move loss 1.21 / 1.25, but mean V_prior
+  +0.042 / +0.075 / +0.091 over generations 3 to 5, as in pilot-new.
+- **Without puzzle roots the drift mostly goes, and so does the puzzle gain** (pilot-nopuzzles: pilot-anchor512
+  with `--puzzle-fraction 0`). Mean V_prior +0.010 / +0.018 / +0.058 over generations 3 to 5 (the last one is
+  still high); but at generation 5 the prior is at 70.8% on puzzles, the thinker 71.8%, without memory
+  71.6% (LoopNet 72.8%). The thinker's gain on puzzles in the other pilots came from training on puzzle
+  positions, not from thinking on ordinary ones.
+- **Puzzle roots for the policies only fix it** (pilot-policypuzzles: pilot-anchor512 with
+  `--no-puzzle-value`, 10 generations):
+
+  | Generation | 0 | 2 | 3 | 5 | 8 | 10 |
+  |---|---|---|---|---|---|---|
+  | Puzzles, prior | 72.8% | 72.8% | 77.4% | 79.5% | 78.8% | 79.0% |
+  | Puzzles, thinker | 72.8% | 81.2% | 82.3% | 84.6% | 85.2% | **85.6%** |
+  | Puzzles, thinker without memory | 72.8% | 77.4% | 78.7% | 80.0% | 79.5% | 79.7% |
+  | Prior top-1 vs human move | 57.1% | 57.1% | 57.1% | 56.6% | 56.8% | 57.9% |
+  | Mean V_prior | +0.014 | +0.014 | +0.009 | +0.047 | +0.037 | +0.033 |
+
+  Over generations 3 to 10 the mean V_prior moves between +0.009 and +0.047 without a trend (no climb as
+  in the other pilots). The memory is worth 4.6 points at generation 5 (2 in the others) and 5.9 at
+  generation 10. The thinker is still improving slowly at the end; the prior is flat from generation 5.
+- **Still open:** the held-out result loss stays at ~0.91 (LoopNet 0.84) and the human-move loss rises
+  slowly (1.18 to 1.29), without overfitting on the anchors (train 0.94). The WDL encoding of z (a
+  balanced z is a sure draw) may explain the first; not tested. One seed, 2000 puzzles, and the puzzle gain
+  partly rewards training on puzzles: check thinking on ordinary positions against Stockfish in 2b.
+
+Settings for 2b: `--target-prior --value-target mean --tau 0.2 --freeze-prior 2 --result-weight 1
+--anchor-batch 512 --puzzle-fraction 0.25 --no-puzzle-value`. A generation takes ~4 min plus ~3 min of
+evaluation (2000 puzzles three times): use `--eval-every 5`.
+
 ## Lessons across runs
 
 - **Neither model can finish a won game.** In completely winning positions both keep

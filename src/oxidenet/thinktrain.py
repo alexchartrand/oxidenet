@@ -13,15 +13,19 @@ No games are played. Each generation:
    (`sandbox.thinker.play_lines`).
 3. Targets (`sandbox.buffer.make_samples`, value target "backup"): q_backup per root move, the lines'
    ends combined over the branches by --branch-backup (min, or the prior-weighted mean), the 1-ply q for
-   moves without lines; policy target softmax(q_backup / tau), value target z = max q_backup. Into a
-   replay buffer of the last --buffer-generations.
+   moves without lines; policy target softmax(q_backup / tau), or prior * exp(q_backup / tau) with
+   --target-prior; value target z = max q_backup, or its mean under the policy target with --value-target
+   mean. Into a replay buffer of the last --buffer-generations.
 4. Training (`train_losses`): the reader's final policy toward the backup target, the prior distilled
    from the final policy (detached), both values toward z. Anchors against drift: cross-entropy of the
    prior on the human move (--human-weight) and of the prior value on the game result (--result-weight),
-   OTB roots only; cross-entropy of the final policy on the puzzle solution move (--puzzle-weight,
-   puzzle roots only; 0 by default).
-5. Evaluation on fixed held-out OTB roots (val split): the losses, top-1 agreement with the human move
-   (prior and final), and the drift of the targets, mean z - V_prior; with --eval-puzzles, puzzle
+   on the batch's OTB roots, or with --anchor-batch N on N fresh OTB positions per step (they need no
+   lines; a few thousand reused roots are memorised); cross-entropy of the final policy on the puzzle solution move (--puzzle-weight,
+   puzzle roots only; 0 by default). During the first --freeze-prior generations only the reader trains
+   (the LoopNet's weights, so the prior and the targets' values, stay fixed).
+5. Evaluation, also before training (generation 0), on fixed held-out OTB roots (val split): the losses, top-1 agreement with the human move
+   (prior and final), and the drift of the targets, mean z - V_prior, and the mean V_prior itself (inflation: it
+   should stay put); with --eval-puzzles, puzzle
    accuracy of the prior and of the thinker (with and without its memory).
 
 The backup target's argmax is a training target only: at play time the reader picks the move.
@@ -118,9 +122,12 @@ def root_samples(
     branch_backup: str,
     repetition: int,
     device: torch.device | str,
+    target_prior: bool = False,
+    value_target: str = "max",
     chunk: int = 256,
 ) -> Samples:
-    """The training samples of `roots`: their lines played by `model` and the backup targets."""
+    """The training samples of `roots`: their lines played by `model` and the backup targets (the policy
+    target keeps the prior with `target_prior`; z the "max" of q_backup or its "mean" under that target)."""
     model.eval()
     parts = []
     for start in range(0, len(roots), chunk):
@@ -143,10 +150,17 @@ def root_samples(
                     value=float(values[row]),
                     move=e.moves.index(root.move),
                     lines=line_arrays[row],
+                    prior_logits=logits[row, : len(e.moves)] if target_prior else None,
                 )
             )
             trajs.append(traj)
-        samples = make_samples(trajs, gamma=gamma, value_target="backup", tau=tau, branch_backup=branch_backup)
+        samples = make_samples(
+            trajs,
+            gamma=gamma,
+            value_target="backup-mean" if value_target == "mean" else "backup",
+            tau=tau,
+            branch_backup=branch_backup,
+        )
         samples.result = np.array([r.result for r in batch], np.float32)
         samples.source = np.array([r.source for r in batch], np.int8)
         parts.append(samples)
@@ -161,13 +175,15 @@ def train_losses(
     branch: int,
     line_grad: bool = False,
     final_target: str = "backup",
+    puzzle_value: bool = True,
 ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
     """(losses, statistics). Losses: "final_policy" (cross-entropy toward the backup target, or the 1-ply
     target with `final_target` "1ply"), "prior_policy" (toward the final policy, detached),
-    "final_value" and "prior_value" (toward z), the anchors "human" (prior on the human move), "result"
+    "final_value" and "prior_value" (toward z; over OTB roots only with `puzzle_value` False: the side to move
+    nearly always wins a puzzle, which teaches the value that having the move is good), the anchors "human" (prior on the human move), "result"
     (prior value on the game result) over OTB roots and "puzzle" (final policy on the solution move) over
     puzzle roots (0 when the batch has none). Statistics (per root): prior_top1 / final_top1, the labelled
-    move is the top move; drift, z - V_prior; z."""
+    move is the top move; v_prior; drift, z - V_prior; z."""
     slots = batch["slots"].to(device)
     wide = batch["child_value"].shape[1] > 0
     lines = Lines(
@@ -193,6 +209,7 @@ def train_losses(
     move = batch["move"].to(device)
     source = batch["source"].to(device)
     otb, puzzle = source == OTB, source == PUZZLE
+    valued = torch.ones_like(otb) if puzzle_value else otb
 
     def masked_mean(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         return (x * mask).sum() / mask.sum().clamp(min=1)
@@ -202,8 +219,8 @@ def train_losses(
     losses = {
         "final_policy": -(target * logp_final).sum(-1).mean(),
         "prior_policy": -(logp_final.detach().exp() * logp_prior).sum(-1).mean(),
-        "final_value": -(wdl * torch.log_softmax(final_v.float(), -1)).sum(-1).mean(),
-        "prior_value": -(wdl * log_prior_v).sum(-1).mean(),
+        "final_value": masked_mean(-(wdl * torch.log_softmax(final_v.float(), -1)).sum(-1), valued),
+        "prior_value": masked_mean(-(wdl * log_prior_v).sum(-1), valued),
         "human": masked_mean(-logp_prior.gather(1, move[:, None]).squeeze(1), otb),
         "result": masked_mean(-(result_wdl * log_prior_v).sum(-1), otb),
         "puzzle": masked_mean(-logp_final.gather(1, move[:, None]).squeeze(1), puzzle),
@@ -213,11 +230,26 @@ def train_losses(
             # Top move among the legal ones (the padding's log-probabilities are 0, above every legal one).
             "prior_top1": (logp_prior.masked_fill(~legal, -math.inf).argmax(-1) == move).float(),
             "final_top1": (logp_final.masked_fill(~legal, -math.inf).argmax(-1) == move).float(),
+            "v_prior": expected_score(prior_v.float()),
             "drift": z - expected_score(prior_v.float()),
             "z": z,
             "source": source,
         }
     return losses, stats
+
+
+def anchor_losses(
+    model: ThinkNet, positions: PositionSet, n: int, rng: np.random.Generator, device: torch.device | str
+) -> dict[str, torch.Tensor]:
+    """The "human" and "result" anchors of `train_losses` on `n` random positions of `positions`."""
+    idx = np.sort(rng.integers(0, len(positions), n)).astype(np.uint64)
+    planes, legal, _, move, result, *_ = positions.get_batch(idx)
+    policy, value, _ = model(torch.from_numpy(planes).to(device).float(), torch.from_numpy(legal).to(device))
+    wdl = value_wdl(torch.from_numpy(result.astype(np.float32)).to(device))
+    return {
+        "human": torch.nn.functional.cross_entropy(policy.float(), torch.from_numpy(move).to(device)),
+        "result": -(wdl * torch.log_softmax(value.float(), -1)).sum(-1).mean(),
+    }
 
 
 def total_loss(losses: dict[str, torch.Tensor], args: argparse.Namespace) -> torch.Tensor:
@@ -253,7 +285,7 @@ def evaluate_samples(model: ThinkNet, samples: Samples, args: argparse.Namespace
     out = {f"val/{k}": v / len(samples) for k, v in sums.items()}
     stats = {k: torch.cat(v) for k, v in stat_parts.items()}
     otb = stats["source"] == OTB
-    for k in ("prior_top1", "final_top1", "drift", "z"):
+    for k in ("prior_top1", "final_top1", "v_prior", "drift", "z"):
         if otb.any():
             out[f"val/{k}"] = float(stats[k][otb].mean())
     return out
@@ -332,6 +364,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     t.add_argument("--final-target", choices=["backup", "1ply"], default="backup")
     t.add_argument("--gamma", type=float, default=1.0, help="discount per ply in the backup (1: none)")
     t.add_argument("--tau", type=float, default=0.05, help="policy target softmax(q_backup / tau)")
+    t.add_argument("--target-prior", action="store_true", help="policy target prior * exp(q_backup / tau)")
+    t.add_argument(
+        "--value-target", choices=["max", "mean"], default="max", help="z: max of q_backup, or its mean under the policy target"
+    )
+    t.add_argument("--freeze-prior", type=int, default=0, help="first generations that train the reader only")
     t.add_argument("--repetition", type=int, default=2, help="a line repeating a position this often is a draw")
     t.add_argument("--generations", type=int, default=20)
     t.add_argument("--roots", type=int, default=4096, help="roots per generation")
@@ -342,6 +379,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     t.add_argument("--value-weight", type=float, default=1.0)
     t.add_argument("--human-weight", type=float, default=0.1, help="anchor: prior on the human move")
     t.add_argument("--result-weight", type=float, default=0.1, help="anchor: prior value on the game result")
+    t.add_argument(
+        "--anchor-batch", type=int, default=0, help="fresh OTB positions per step for the two anchors (0: the batch's roots)"
+    )
+    t.add_argument("--no-puzzle-value", action="store_true", help="puzzle roots train the policies, not the values")
     t.add_argument("--puzzle-weight", type=float, default=0.0, help="final policy on the puzzle solution move")
     t.add_argument(
         "--line-grad", action="store_true", help="train the encoder through the line positions too (memory heavy)"
@@ -388,9 +429,25 @@ def main(argv: list[str] | None = None) -> None:
         branch_backup=args.branch_backup,
         repetition=args.repetition,
         device=args.device,
+        target_prior=args.target_prior,
+        value_target=args.value_target,
     )
 
+    def evaluate() -> dict[str, float]:
+        row = evaluate_samples(model, root_samples(model, val_roots, **think), args)
+        if args.eval_puzzles:
+            row.update(evaluate_puzzles(model, args))
+        return row
+
+    def record(row: dict[str, float]) -> None:
+        with open(out / "metrics.jsonl", "a") as f:
+            f.write(json.dumps({k: (None if isinstance(v, float) and math.isnan(v) else v) for k, v in row.items()}) + "\n")
+        print(summary(row), flush=True)
+
+    if args.eval_every:
+        record({"generation": 0, **evaluate()})
     buffer = ReplayBuffer(args.buffer_generations)
+    anchor_rng = np.random.default_rng([args.seed, 1])  # its own stream: the roots don't depend on --anchor-batch
     for gen in range(1, args.generations + 1):
         t0 = time.time()
         n_puzzle = round(args.roots * args.puzzle_fraction) if puzzles else 0
@@ -401,13 +458,17 @@ def main(argv: list[str] | None = None) -> None:
         t_think = time.time() - t0
 
         model.train()
+        model.base.requires_grad_(gen > args.freeze_prior)
         sums: Counter[str] = Counter()
         for _ in range(args.train_steps):
             batch = buffer.sample(args.batch_size, rng)
             with autocast(args):
                 losses, _ = train_losses(
-                    model, batch, args.device, branch=args.branch, line_grad=args.line_grad, final_target=args.final_target
-                )
+                    model, batch, args.device, branch=args.branch, line_grad=args.line_grad,
+                    final_target=args.final_target, puzzle_value=not args.no_puzzle_value,
+                )  # fmt: skip
+                if args.anchor_batch and gen > args.freeze_prior:
+                    losses.update(anchor_losses(model, otb.positions, args.anchor_batch, anchor_rng, args.device))
                 loss = total_loss(losses, args)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
@@ -419,38 +480,40 @@ def main(argv: list[str] | None = None) -> None:
         t_train = time.time() - t0 - t_think
 
         row: dict[str, float] = {"generation": gen, "roots": len(roots), "buffer": len(buffer)}
-        row["train_z"] = float(samples.backup_value.mean())
+        row["train_z"] = float(samples.value.mean())
         row.update({f"train/{k}": v / max(args.train_steps, 1) for k, v in sums.items()})
         if args.eval_every and gen % args.eval_every == 0:
-            row.update(evaluate_samples(model, root_samples(model, val_roots, **think), args))
-            if args.eval_puzzles:
-                row.update(evaluate_puzzles(model, args))
-        row.update(time_think=t_think, time_train=t_train, time_total=time.time() - t0)
+            row.update(evaluate())
+        t_total = time.time() - t0
+        row.update(time_think=t_think, time_train=t_train, time_eval=t_total - t_think - t_train, time_total=t_total)
 
         torch.save(
             {"model": model.state_dict(), "optimizer": optimizer.state_dict(), "args": config, "generation": gen},
             out / f"gen-{gen:03d}.pt",
         )
-        with open(out / "metrics.jsonl", "a") as f:
-            f.write(json.dumps({k: (None if isinstance(v, float) and math.isnan(v) else v) for k, v in row.items()}) + "\n")
-        print(summary(row), flush=True)
+        record(row)
 
 
 def summary(row: dict[str, float]) -> str:
-    parts = [
-        f"gen {row['generation']:3d}",
-        f"loss {row['train/loss']:.3f} (final p {row['train/final_policy']:.3f} v {row['train/final_value']:.3f}",
-        f"human {row['train/human']:.3f})",
-    ]
+    parts = [f"gen {row['generation']:3d}"]
+    if "train/loss" in row:
+        parts.append(
+            f"loss {row['train/loss']:.3f} (final p {row['train/final_policy']:.3f} "
+            f"v {row['train/final_value']:.3f} human {row['train/human']:.3f})"
+        )
     if "val/final_top1" in row:
         parts.append(
             f"val top1 prior {row['val/prior_top1']:.3f} final {row['val/final_top1']:.3f} "
-            f"drift {row['val/drift']:+.3f}"
+            f"V {row['val/v_prior']:+.3f} drift {row['val/drift']:+.3f}"
         )
     for name in ("prior", "thinker", "thinker_nomem"):
         if f"puzzles/{name}" in row:
             parts.append(f"puzzles {name} {row[f'puzzles/{name}']:.3f}")
-    parts.append(f"{row['time_think']:.0f}+{row['time_train']:.0f}s")
+    if "time_think" in row:
+        parts.append(
+            f"think {row['time_think']:.0f}s train {row['time_train']:.0f}s eval {row['time_eval']:.0f}s "
+            f"total {row['time_total'] / 60:.1f} min"
+        )
     return ", ".join(parts)
 
 
