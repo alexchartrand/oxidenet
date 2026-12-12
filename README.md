@@ -10,7 +10,6 @@ A deep learning chess engine with a Rust bitboard core exposed to Python.
 - `src/oxidenet/training`: training loop, metrics, checkpoints and loss / accuracy plots
 - `src/oxidenet/main.py`: training entry point (see [Training](#training))
 - `src/oxidenet/uci.py`: UCI engine to play against a trained checkpoint (see [Playing against the network](#playing-against-the-network))
-- `src/oxidenet/chesscom`: chess.com API client for fetching games
 
 ```sh
 uv sync --extra cpu      # dev machine: CPU-only PyTorch
