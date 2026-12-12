@@ -7,11 +7,11 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from oxidenet._core import Tablebase  # noqa: E402
-from oxidenet.game import Game  # noqa: E402
-from oxidenet.models import LoopNet, ThinkNet, build_model  # noqa: E402
-from oxidenet.models.thinknet import DRAWN, NONE, ROOT_WINS  # noqa: E402
-from oxidenet.sandbox import (  # noqa: E402
+from oxidenet._core import Tablebase
+from oxidenet.game import Game
+from oxidenet.models import LoopNet, ThinkNet, build_model
+from oxidenet.models.thinknet import DRAWN, NONE, ROOT_WINS
+from oxidenet.sandbox import (
     ReplayBuffer,
     make_samples,
     play_games,
@@ -19,8 +19,8 @@ from oxidenet.sandbox import (  # noqa: E402
     random_positions,
     think,
 )
-from oxidenet.sandbox.__main__ import main, thinker_losses  # noqa: E402
-from oxidenet.sandbox.actor import MAX_MOVES, dense_legal, legal_slots  # noqa: E402
+from oxidenet.sandbox.__main__ import main, thinker_losses
+from oxidenet.sandbox.actor import MAX_MOVES, dense_legal, legal_slots
 
 GAMMA = 0.9
 MATE_IN_ONE = "k7/8/1K6/8/8/8/7Q/8 w - - 0 1"  # Qh8#

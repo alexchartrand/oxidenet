@@ -4,7 +4,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from oxidenet.main import parse_args  # noqa: E402
+from oxidenet.main import parse_args
 
 
 @pytest.fixture

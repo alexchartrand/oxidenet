@@ -2,9 +2,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from oxidenet.game import POLICY_SIZE, Game  # noqa: E402
-from oxidenet.legality import Legality, report, score, unmasked_policy  # noqa: E402
-from oxidenet.models import MLP, LoopNet  # noqa: E402
+from oxidenet.game import POLICY_SIZE, Game
+from oxidenet.legality import Legality, report, score, unmasked_policy
+from oxidenet.models import MLP, LoopNet
 
 
 def test_score_counts_legal_top_moves() -> None:

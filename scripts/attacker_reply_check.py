@@ -2,13 +2,18 @@
 
 Mirror of sandbox.defense for the other half: from defender-to-move roots, after each of the prior's
 top-4 defender moves, is the prior's top attacker reply DTM-optimal (fastest mate)?"""
-import random, sys
-import numpy as np, torch
+import random
+import sys
+
+import numpy as np
+import torch
+
 from oxidenet._core import Tablebase
 from oxidenet.game import Game
 from oxidenet.models import build_model
 from oxidenet.sandbox.actor import legal_slots, run_net, terminal_value
 from oxidenet.sandbox.positions import random_positions
+
 tb = Tablebase("output/tablebases")
 for path in sys.argv[1].split(","):
     ck = torch.load(path, map_location="cpu", weights_only=False)

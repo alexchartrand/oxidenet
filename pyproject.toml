@@ -24,6 +24,7 @@ cu132 = ["torch>=2.15"]
 dev = [
     "maturin>=1.16,<2",
     "pytest>=8",
+    "ruff>=0.17.7",
 ]
 
 [build-system]

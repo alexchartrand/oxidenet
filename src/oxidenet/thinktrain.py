@@ -48,9 +48,22 @@ import torch
 
 from oxidenet.data import PositionSet
 from oxidenet.game import Game
-from oxidenet.models import Lines, ThinkNet, build_model, expected_score, thinknet_from_loopnet
+from oxidenet.models import (
+    Lines,
+    ThinkNet,
+    build_model,
+    expected_score,
+    thinknet_from_loopnet,
+)
 from oxidenet.sandbox.__main__ import value_wdl
-from oxidenet.sandbox.actor import Position, Trajectory, dense_legal, expand, legal_slots, run_net
+from oxidenet.sandbox.actor import (
+    Position,
+    Trajectory,
+    dense_legal,
+    expand,
+    legal_slots,
+    run_net,
+)
 from oxidenet.sandbox.buffer import ReplayBuffer, Samples, make_samples, to_batch
 from oxidenet.sandbox.thinker import children, per_slot, play_lines
 

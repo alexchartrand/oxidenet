@@ -32,7 +32,13 @@ from oxidenet.models import DRAW, LOSS, WIN, Lines, ThinkNet, build_model
 
 from .actor import dense_legal, net_outputs, play_games
 from .buffer import ReplayBuffer, make_samples
-from .evaluate import lookahead_chooser, mate_test, policy_chooser, thinker_chooser, value_metrics
+from .evaluate import (
+    lookahead_chooser,
+    mate_test,
+    policy_chooser,
+    thinker_chooser,
+    value_metrics,
+)
 from .positions import ENDGAMES, random_positions
 from .thinker import per_slot
 

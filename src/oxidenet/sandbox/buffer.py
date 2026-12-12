@@ -13,7 +13,6 @@ from oxidenet.game import NUM_PLANES
 from .actor import MAX_MOVES, Trajectory
 from .targets import lambda_returns, line_backup, nstep_returns, policy_targets
 
-
 FIELDS = (
     "planes",
     "slots",

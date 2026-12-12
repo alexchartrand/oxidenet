@@ -1,7 +1,7 @@
 from collections.abc import Mapping
 from typing import Any
 
-import torch.nn as nn
+from torch import nn
 
 from .loopnet import LoopNet
 from .mlp import DRAW, LOSS, MLP, WIN, expected_score, moves_left_plies
@@ -10,11 +10,11 @@ from .thinknet import Lines, ThinkNet
 __all__ = [
     "DRAW",
     "LOSS",
+    "MLP",
+    "WIN",
     "Lines",
     "LoopNet",
-    "MLP",
     "ThinkNet",
-    "WIN",
     "build_model",
     "expected_score",
     "moves_left_plies",

@@ -11,7 +11,7 @@ from .exceptions import (
     RateLimitError,
     ResponseValidationError,
 )
-from .models import *  # noqa: F403
+from .models import *
 from .models import __all__ as _models_all
 from .transport import Transport
 

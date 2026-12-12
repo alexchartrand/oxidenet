@@ -37,7 +37,14 @@ import numpy as np
 import torch
 
 from oxidenet.game import STARTING_FEN, Game
-from oxidenet.models import MLP, ThinkNet, build_model, expected_score, moves_left_plies, thinknet_from_loopnet
+from oxidenet.models import (
+    MLP,
+    ThinkNet,
+    build_model,
+    expected_score,
+    moves_left_plies,
+    thinknet_from_loopnet,
+)
 
 ENGINE_NAME = "OxideNET"
 ENGINE_AUTHOR = "Alexandre Chartrand"

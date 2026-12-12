@@ -31,7 +31,13 @@ from pathlib import Path
 import torch
 
 from oxidenet.game import Game
-from oxidenet.uci import MOVES_LEFT_MARGIN, Engine, add_think_arguments, load_model, think_options
+from oxidenet.uci import (
+    MOVES_LEFT_MARGIN,
+    Engine,
+    add_think_arguments,
+    load_model,
+    think_options,
+)
 
 # Rating buckets for the report: [lo, hi).
 BUCKETS = [(0, 1000), (1000, 1250), (1250, 1500), (1500, 1750), (1750, 2000), (2000, 2250), (2250, 2500), (2500, 4000)]

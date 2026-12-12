@@ -21,7 +21,16 @@ from oxidenet.game import NUM_PLANES, Game
 from oxidenet.models import Lines, ThinkNet, expected_score
 from oxidenet.models.thinknet import DRAWN, NONE, ROOT_LOSES, ROOT_WINS
 
-from .actor import EVAL_CHUNK, MAX_MOVES, Expansion, dense_legal, expand, legal_slots, run_net, terminal_value
+from .actor import (
+    EVAL_CHUNK,
+    MAX_MOVES,
+    Expansion,
+    dense_legal,
+    expand,
+    legal_slots,
+    run_net,
+    terminal_value,
+)
 
 
 @dataclass
@@ -65,7 +74,7 @@ class LineArrays:
         )
 
     def torch(self, device: torch.device | str = "cpu") -> Lines:
-        t = lambda a, dtype: None if a is None else torch.from_numpy(a.astype(dtype)).to(device)  # noqa: E731
+        t = lambda a, dtype: None if a is None else torch.from_numpy(a.astype(dtype)).to(device)
         return Lines(
             torch.from_numpy(self.planes).to(device),
             t(self.root_move, np.int64),
@@ -231,4 +240,4 @@ def think(
     return Thought(line_arrays, prior_logits, prior_value, final_logits, final_value)
 
 
-__all__ = ["LineArrays", "MAX_MOVES", "Thought", "children", "per_slot", "play_lines", "think", "root_result"]
+__all__ = ["MAX_MOVES", "LineArrays", "Thought", "children", "per_slot", "play_lines", "root_result", "think"]

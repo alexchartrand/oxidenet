@@ -20,8 +20,7 @@ from __future__ import annotations
 import math
 
 import torch
-import torch.nn as nn
-import torch.optim as optim
+from torch import nn, optim
 
 from oxidenet.game import NUM_PLANES, POLICY_SIZE
 

@@ -7,10 +7,10 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from oxidenet._core import Tablebase  # noqa: E402
-from oxidenet.game import Game  # noqa: E402
-from oxidenet.models import LoopNet  # noqa: E402
-from oxidenet.sandbox import (  # noqa: E402
+from oxidenet._core import Tablebase
+from oxidenet.game import Game
+from oxidenet.models import LoopNet
+from oxidenet.sandbox import (
     ReplayBuffer,
     exact_value,
     expand,
@@ -23,8 +23,8 @@ from oxidenet.sandbox import (  # noqa: E402
     random_positions,
     value_metrics,
 )
-from oxidenet.sandbox.__main__ import losses, main  # noqa: E402
-from oxidenet.sandbox.actor import MAX_MOVES  # noqa: E402
+from oxidenet.sandbox.__main__ import losses, main
+from oxidenet.sandbox.actor import MAX_MOVES
 
 GAMMA = 0.9
 MATE_IN_ONE = "k7/8/1K6/8/8/8/7Q/8 w - - 0 1"  # Qh8#
@@ -157,7 +157,7 @@ def test_policy_gradient_raises_moves_with_positive_advantage() -> None:
 
 def test_mate_test_with_a_perfect_attacker(tb: Tablebase) -> None:
     positions = [("KRvK", f, d) for f, d in random_positions(tb, "KRvK", 5, random.Random(1), attacker_to_move=True)]
-    perfect = lambda games: [tb.best_moves(g.fen())[0] for g in games]  # noqa: E731
+    perfect = lambda games: [tb.best_moves(g.fen())[0] for g in games]
     result = mate_test(perfect, tb, positions)
     assert result["mate_rate"] == 1 and result["excess_plies"] == 0 and result["KRvK/mate_rate"] == 1
 

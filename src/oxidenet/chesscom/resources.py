@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
-from .models import ArchiveMonth, Game, GameToMove, OngoingGame, PlayerProfile, PlayerStats
+from .models import (
+    ArchiveMonth,
+    Game,
+    GameToMove,
+    OngoingGame,
+    PlayerProfile,
+    PlayerStats,
+)
 from .models.game import (
     ArchivesResponse,
     GamesToMoveResponse,

@@ -7,12 +7,22 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from oxidenet.game import Game  # noqa: E402
-from oxidenet.models import ThinkNet, build_model, thinknet_from_loopnet  # noqa: E402
-from oxidenet.sandbox.actor import dense_legal  # noqa: E402
-from oxidenet.sandbox.buffer import to_batch  # noqa: E402
-from oxidenet.sandbox.thinker import per_slot  # noqa: E402
-from oxidenet.thinktrain import OTB, PUZZLE, OtbRoots, Root, anchor_losses, main, puzzle_roots, root_samples, train_losses  # noqa: E402
+from oxidenet.game import Game
+from oxidenet.models import ThinkNet, build_model, thinknet_from_loopnet
+from oxidenet.sandbox.actor import dense_legal
+from oxidenet.sandbox.buffer import to_batch
+from oxidenet.sandbox.thinker import per_slot
+from oxidenet.thinktrain import (
+    OTB,
+    PUZZLE,
+    OtbRoots,
+    Root,
+    anchor_losses,
+    main,
+    puzzle_roots,
+    root_samples,
+    train_losses,
+)
 
 
 def _move(frm: int, to: int) -> int:

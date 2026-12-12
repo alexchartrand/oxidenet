@@ -5,11 +5,12 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from oxidenet.game import NUM_PLANES, POLICY_SIZE  # noqa: E402
-from oxidenet.models import DRAW, LOSS, MLP, WIN, expected_score  # noqa: E402
-from oxidenet.data import OxgDataset  # noqa: E402
-from oxidenet.training import Meter, TrainConfig, Trainer, compute_losses  # noqa: E402
-from test_data import FOOLS_MATE, _write_oxg  # noqa: E402
+from test_data import FOOLS_MATE, _write_oxg
+
+from oxidenet.data import OxgDataset
+from oxidenet.game import NUM_PLANES, POLICY_SIZE
+from oxidenet.models import DRAW, LOSS, MLP, WIN, expected_score
+from oxidenet.training import Meter, TrainConfig, Trainer, compute_losses
 
 
 def make_batch(n: int = 6) -> dict[str, torch.Tensor]:

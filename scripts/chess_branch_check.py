@@ -139,7 +139,6 @@ def main() -> None:
     p.add_argument("--out", type=Path, default=None)
     args = p.parse_args()
 
-    import torch
 
     from oxidenet.game import Game
     from oxidenet.sandbox.actor import expand, legal_slots, run_net, terminal_value

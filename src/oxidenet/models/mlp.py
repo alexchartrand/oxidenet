@@ -1,8 +1,7 @@
 import torch
-import torch.nn as nn
-import torch.optim as optim
+from torch import nn, optim
 
-from oxidenet.game import POLICY_SIZE, NUM_PLANES
+from oxidenet.game import NUM_PLANES, POLICY_SIZE
 
 # Value head classes, from the side to move's point of view.
 WIN, DRAW, LOSS = 0, 1, 2
@@ -14,7 +13,7 @@ class MLP(nn.Module):
     (see `moves_left_plies`)."""
 
     def __init__(self, hidden=1024, depth=2, value_hidden=128, moves_left=False):
-        super(MLP, self).__init__()
+        super().__init__()
         layers: list[nn.Module] = [nn.Flatten()]
         in_f = NUM_PLANES * 8 * 8
 

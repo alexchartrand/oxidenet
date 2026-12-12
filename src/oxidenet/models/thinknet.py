@@ -25,12 +25,12 @@ from __future__ import annotations
 from dataclasses import dataclass, fields
 
 import torch
-import torch.nn as nn
-import torch.optim as optim
+from torch import nn, optim
 
 from oxidenet.game import POLICY_SIZE
 
 from .loopnet import LoopNet, _layer
+
 NONE, ROOT_WINS, DRAWN, ROOT_LOSES = 0, 1, 2, 3
 """Line results, from the root side to move's point of view: the line goes on, or ended by the rules there."""
 
@@ -79,7 +79,7 @@ class Lines:
     def shuffled(self) -> Lines:
         """Every root gets the lines of the next root in the batch (keeping its own root moves and
         children): the ablation that checks the reader uses what the lines found."""
-        roll = lambda t: t.roll(1, dims=0)  # noqa: E731
+        roll = lambda t: t.roll(1, dims=0)
         return self._replace(
             planes=roll(self.planes), valid=roll(self.valid), result=roll(self.result), value=roll(self.value)
         )

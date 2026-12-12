@@ -8,7 +8,12 @@ from typing import Self
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from .exceptions import ChessComHTTPError, NotFoundError, RateLimitError, ResponseValidationError
+from .exceptions import (
+    ChessComHTTPError,
+    NotFoundError,
+    RateLimitError,
+    ResponseValidationError,
+)
 
 BASE_URL = "https://api.chess.com/pub"
 DEFAULT_USER_AGENT = "oxidenet/0.1"

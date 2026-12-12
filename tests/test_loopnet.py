@@ -6,13 +6,14 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from oxidenet.game import NUM_PLANES, POLICY_SIZE, Game  # noqa: E402
-from oxidenet.data import OxgDataset  # noqa: E402
-from oxidenet.models import LoopNet, build_model  # noqa: E402
-from oxidenet.models.loopnet import move_tables  # noqa: E402
-from oxidenet.training import TrainConfig, Trainer, compute_losses  # noqa: E402
-from oxidenet.uci import Engine, load_model, uci_loop  # noqa: E402
-from test_data import FOOLS_MATE, _write_oxg  # noqa: E402
+from test_data import FOOLS_MATE, _write_oxg
+
+from oxidenet.data import OxgDataset
+from oxidenet.game import NUM_PLANES, POLICY_SIZE, Game
+from oxidenet.models import LoopNet, build_model
+from oxidenet.models.loopnet import move_tables
+from oxidenet.training import TrainConfig, Trainer, compute_losses
+from oxidenet.uci import Engine, load_model, uci_loop
 
 # Promotions (with captures) for both sides: white b7 takes a8 / c8 or pushes, black g2 takes h1 or pushes.
 PROMOTIONS = "r1n1k3/1P6/8/8/8/8/6p1/4K2R {} K - 0 1"

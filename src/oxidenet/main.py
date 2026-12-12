@@ -42,7 +42,6 @@ from oxidenet.data import OxgDataset
 from oxidenet.models import build_model
 from oxidenet.training import TrainConfig, Trainer, init_weights, read_run_args
 
-
 # Settings that define the data split, LR schedule and layer sizes: fixed for the life of a run.
 # (--iterations isn't locked: the looped block's weights are shared, so it can change between sessions.)
 RESUME_LOCKED = (
