@@ -24,12 +24,13 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from oxidenet.checkpoint import load_model
+from oxidenet.engine import LINE_REPETITION, Engine, ThinkOptions
+from oxidenet.evaluation.puzzles import read_puzzles, report, solve_all
 from oxidenet.game import Game
-from oxidenet.puzzles import read_puzzles, report, solve_all
-from oxidenet.sandbox.actor import expand, legal_slots, run_net
-from oxidenet.sandbox.targets import line_backup
-from oxidenet.sandbox.thinker import play_lines
-from oxidenet.uci import LINE_REPETITION, Engine, ThinkOptions, load_model
+from oxidenet.thinking.expand import expand, legal_slots, run_net
+from oxidenet.thinking.lines import play_lines
+from oxidenet.thinking.targets import line_backup
 
 
 class TargetEngine(Engine):

@@ -20,10 +20,10 @@ import torch
 from oxidenet._core import Tablebase
 from oxidenet.game import Game
 from oxidenet.models import build_model
-from oxidenet.sandbox.actor import expand, terminal_value
 from oxidenet.sandbox.positions import exact_value, random_positions
-from oxidenet.sandbox.targets import line_backup, policy_targets
-from oxidenet.sandbox.thinker import play_lines
+from oxidenet.thinking.expand import expand, terminal_value
+from oxidenet.thinking.lines import play_lines
+from oxidenet.thinking.targets import line_backup, policy_targets
 
 GAMMA, TAU, K, D = 0.97, 0.02, 4, 4
 torch.set_num_threads(4)

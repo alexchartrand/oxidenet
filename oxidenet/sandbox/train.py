@@ -28,10 +28,10 @@ import numpy as np
 import torch
 
 from oxidenet._core import Tablebase
-from oxidenet.models import DRAW, LOSS, WIN, Lines, ThinkNet, build_model
+from oxidenet.models import Lines, ThinkNet, build_model, value_wdl
+from oxidenet.thinking.expand import dense_legal, net_outputs, per_slot
+from oxidenet.thinking.samples import ReplayBuffer, make_samples
 
-from .actor import dense_legal, net_outputs, play_games
-from .buffer import ReplayBuffer, make_samples
 from .evaluate import (
     lookahead_chooser,
     mate_test,
@@ -40,7 +40,7 @@ from .evaluate import (
     value_metrics,
 )
 from .positions import ENDGAMES, random_positions
-from .thinker import per_slot
+from .selfplay import play_games
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -265,13 +265,6 @@ def thinker_losses(
     }
 
 
-def value_wdl(t: torch.Tensor) -> torch.Tensor:
-    """(N, 3) soft WDL of scalar value targets t: win max(t, 0), loss max(-t, 0), draw 1 - |t|."""
-    wdl = torch.zeros(len(t), 3, device=t.device)
-    wdl[:, WIN], wdl[:, LOSS], wdl[:, DRAW] = t.clamp(min=0), (-t).clamp(min=0), 1 - t.abs()
-    return wdl
-
-
 def selfplay_stats(trajs: list) -> dict[str, float]:
     out: dict[str, float] = {"games": len(trajs), "plies": float(np.mean([len(t.positions) for t in trajs]))}
     results = Counter(t.result for t in trajs)
@@ -311,7 +304,7 @@ def main(argv: list[str] | None = None) -> None:
             model.load_base(ckpt["model"])  # warm start: the LoopNet becomes the prior, the reader is new
         else:
             model.load_state_dict(ckpt["model"])
-    optimizer = model.getOptimizer(args.lr)
+    optimizer = model.make_optimizer(args.lr)
     print(f"{sum(p.numel() for p in model.parameters()):,} parameters, writing to {out}")
 
     # Fixed evaluation positions (their own seed, so runs with different seeds share them).

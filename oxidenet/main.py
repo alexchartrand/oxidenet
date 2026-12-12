@@ -38,9 +38,10 @@ from pathlib import Path
 import torch
 import yaml
 
+from oxidenet.checkpoint import init_weights, read_run_args
 from oxidenet.data import OxgDataset
 from oxidenet.models import build_model
-from oxidenet.training import TrainConfig, Trainer, init_weights, read_run_args
+from oxidenet.training import TrainConfig, Trainer
 
 # Settings that define the data split, LR schedule and layer sizes: fixed for the life of a run.
 # (--iterations isn't locked: the looped block's weights are shared, so it can change between sessions.)
@@ -329,7 +330,7 @@ def run(argv: list[str] | None = None) -> int:
         save_every=args.save_every,
         amp=args.amp,
     )
-    trainer = Trainer(model, model.getOptimizer(args.lr), train_ds, val_ds, out, device, config, run_args=vars(args))
+    trainer = Trainer(model, model.make_optimizer(args.lr), train_ds, val_ds, out, device, config, run_args=vars(args))
     if args.resume:
         trainer.resume(args.resume)
         settings = ", ".join(f"{k}={v}" for k, v in vars(args).items() if k not in ("resume", "out"))

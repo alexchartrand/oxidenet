@@ -12,8 +12,8 @@ import torch
 from oxidenet._core import Tablebase
 from oxidenet.game import Game
 from oxidenet.models import build_model
-from oxidenet.sandbox.actor import legal_slots, run_net, terminal_value
 from oxidenet.sandbox.positions import random_positions
+from oxidenet.thinking.expand import legal_slots, run_net, terminal_value
 
 tb = Tablebase("data/tablebases")
 for path in sys.argv[1].split(","):

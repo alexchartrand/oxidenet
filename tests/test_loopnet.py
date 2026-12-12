@@ -8,12 +8,14 @@ torch = pytest.importorskip("torch")
 
 from test_data import FOOLS_MATE, _write_oxg
 
+from oxidenet.checkpoint import load_model
 from oxidenet.data import OxgDataset
+from oxidenet.engine import Engine
+from oxidenet.engine.uci import uci_loop
 from oxidenet.game import NUM_PLANES, POLICY_SIZE, Game
 from oxidenet.models import LoopNet, build_model
 from oxidenet.models.loopnet import move_tables
 from oxidenet.training import TrainConfig, Trainer, compute_losses
-from oxidenet.uci import Engine, load_model, uci_loop
 
 # Promotions (with captures) for both sides: white b7 takes a8 / c8 or pushes, black g2 takes h1 or pushes.
 PROMOTIONS = "r1n1k3/1P6/8/8/8/8/6p1/4K2R {} K - 0 1"
@@ -133,7 +135,7 @@ def test_train_and_play(tmp_path: Path) -> None:
     model = build_model(args)
     ds = OxgDataset(data, batch_size=2)
     config = TrainConfig(epochs=2, warmup_steps=1, log_every=1000)
-    trainer = Trainer(model, model.getOptimizer(), ds, ds, tmp_path / "run", torch.device("cpu"), config, args)
+    trainer = Trainer(model, model.make_optimizer(), ds, ds, tmp_path / "run", torch.device("cpu"), config, args)
     assert math.isfinite(trainer.fit())
 
     engine = Engine(load_model(tmp_path / "run" / "last.pt"))

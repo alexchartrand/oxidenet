@@ -21,13 +21,14 @@ from oxidenet.game import NUM_PLANES, Game
 from oxidenet.models import Lines, ThinkNet, expected_score
 from oxidenet.models.thinknet import DRAWN, NONE, ROOT_LOSES, ROOT_WINS
 
-from .actor import (
+from .expand import (
     EVAL_CHUNK,
     MAX_MOVES,
     Expansion,
     dense_legal,
     expand,
     legal_slots,
+    per_slot,
     run_net,
     terminal_value,
 )
@@ -183,11 +184,6 @@ def play_lines(
     return out
 
 
-def per_slot(logits: torch.Tensor, slots: torch.Tensor) -> torch.Tensor:
-    """(N, MAX_MOVES) logits of the padded legal moves from (N, POLICY_SIZE) logits, -inf padding."""
-    return logits.gather(1, slots.clamp(min=0)).masked_fill(slots < 0, float("-inf"))
-
-
 @dataclass
 class Thought:
     """The thinker's view of N roots: the lines, the prior and the final policy and value. Logits are per
@@ -240,6 +236,3 @@ def think(
         final_logits[sl] = per_slot(logits, s).float().cpu().numpy()
         final_value[sl] = expected_score(value.float()).cpu().numpy()
     return Thought(line_arrays, prior_logits, prior_value, final_logits, final_value)
-
-
-__all__ = ["MAX_MOVES", "LineArrays", "Thought", "children", "per_slot", "play_lines", "root_result", "think"]

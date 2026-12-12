@@ -12,8 +12,9 @@ import torch
 
 from oxidenet._core import Tablebase
 from oxidenet.game import Game
+from oxidenet.thinking.expand import expand, legal_slots, run_net
+from oxidenet.thinking.lines import think
 
-from .actor import expand, legal_slots, run_net
 from .positions import exact_value
 
 Chooser = Callable[[list[Game]], list[str]]
@@ -92,7 +93,6 @@ def thinker_chooser(
     """Plays a ThinkNet's top final-policy move after reading K = `lines` lines of D = `depth` plies
     (default the model's), split on `branch` defender replies, with every child if `wide`. `memory` "none" / "shuffle" are the ablations (see `ThinkNet.read`; a
     shuffle needs at least two games left to swap lines between)."""
-    from .thinker import think
 
     def choose(games: list[Game]) -> list[str]:
         thought = think(model, games, lines, depth, repetition, device, memory, branch, wide)

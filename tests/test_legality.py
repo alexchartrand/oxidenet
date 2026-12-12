@@ -2,8 +2,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from oxidenet.evaluation.legality import Legality, report, score, unmasked_policy
 from oxidenet.game import POLICY_SIZE, Game
-from oxidenet.legality import Legality, report, score, unmasked_policy
 from oxidenet.models import MLP, LoopNet
 
 

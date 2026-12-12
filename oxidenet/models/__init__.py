@@ -3,8 +3,9 @@ from typing import Any
 
 from torch import nn
 
+from .heads import DRAW, LOSS, WIN, expected_score, moves_left_plies, value_wdl
 from .loopnet import LoopNet
-from .mlp import DRAW, LOSS, MLP, WIN, expected_score, moves_left_plies
+from .mlp import MLP
 from .thinknet import Lines, ThinkNet
 
 __all__ = [
@@ -19,6 +20,7 @@ __all__ = [
     "expected_score",
     "moves_left_plies",
     "thinknet_from_loopnet",
+    "value_wdl",
 ]
 
 

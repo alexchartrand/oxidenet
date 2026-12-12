@@ -23,8 +23,8 @@ import torch
 from oxidenet._core import Tablebase
 from oxidenet.game import Game
 from oxidenet.models import build_model
+from oxidenet.thinking.expand import legal_slots, run_net
 
-from .actor import legal_slots, run_net
 from .positions import random_positions
 
 TOPS = (1, 2, 3, 4)

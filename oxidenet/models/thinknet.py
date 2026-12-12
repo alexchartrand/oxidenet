@@ -15,7 +15,7 @@
 
 The network never plays moves itself: `forward(x, legal)` is the prior alone (so code written for
 LoopNet, such as the sandbox's 1-ply expansion, uses it unchanged) and `read(x, legal, lines)` runs the
-reader on lines that the caller played (see `oxidenet.sandbox.thinker`). Playing a move isn't
+reader on lines that the caller played (see `oxidenet.thinking.lines`). Playing a move isn't
 differentiable; the lines and their values are data, the reader and the memory tokens are trained end
 to end.
 """
@@ -283,6 +283,6 @@ class ThinkNet(nn.Module):
         state = {k: v for k, v in state.items() if not k.startswith("moves_left_head.")}
         self.base.load_state_dict(state)
 
-    def getOptimizer(self, lr: float | None = None) -> optim.Optimizer:
+    def make_optimizer(self, lr: float | None = None) -> optim.Optimizer:
         """AdamW at peak learning rate `lr` (default 5e-4)."""
         return optim.AdamW(self.parameters(), lr=5e-4 if lr is None else lr, weight_decay=0.01)

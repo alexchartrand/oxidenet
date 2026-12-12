@@ -123,8 +123,8 @@ def test_lr_defaults_to_the_models_and_is_locked_on_resume(tmp_path: Path) -> No
     args = parse_args([])
     assert args.lr is None
     model = build_model(vars(parse_args(["--model", "mlp", "--hidden", "8", "--depth", "1"])))
-    assert model.getOptimizer().param_groups[0]["lr"] == 1e-3
-    assert model.getOptimizer(1e-4).param_groups[0]["lr"] == 1e-4
+    assert model.make_optimizer().param_groups[0]["lr"] == 1e-3
+    assert model.make_optimizer(1e-4).param_groups[0]["lr"] == 1e-4
     with pytest.raises(SystemExit):
         parse_args(["--lr", "0"])
 

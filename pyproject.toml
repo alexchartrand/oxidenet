@@ -12,7 +12,7 @@ dependencies = [
 ]
 
 [project.scripts]
-oxidenet-uci = "oxidenet.uci:main"
+oxidenet-uci = "oxidenet.engine.uci:main"
 
 [project.optional-dependencies]
 # Pick one: `uv sync --extra cpu` (dev) or `uv sync --extra cu132` (GPU training).

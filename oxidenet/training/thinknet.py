@@ -10,8 +10,8 @@ No games are played. Each generation:
    where the solver is to move.
 2. With the current network: every legal move's child (the 1-ply q, and the children the reader sees
    with --wide), then K lines of D plies from each root, split on the opponent's top-B replies at ply 2
-   (`sandbox.thinker.play_lines`).
-3. Targets (`sandbox.buffer.make_samples`, value target "backup"): q_backup per root move, the lines'
+   (`thinking.lines.play_lines`).
+3. Targets (`thinking.samples.make_samples`, value target "backup"): q_backup per root move, the lines'
    ends combined over the branches by --branch-backup (min, or the prior-weighted mean), the 1-ply q for
    moves without lines; policy target softmax(q_backup / tau), or prior * exp(q_backup / tau) with
    --target-prior; value target z = max q_backup, or its mean under the policy target with --value-target
@@ -47,6 +47,8 @@ import numpy as np
 import torch
 
 from oxidenet.data import PositionSet
+from oxidenet.engine import Engine, ThinkOptions
+from oxidenet.evaluation.puzzles import read_puzzles, solve_all
 from oxidenet.game import Game
 from oxidenet.models import (
     Lines,
@@ -54,18 +56,11 @@ from oxidenet.models import (
     build_model,
     expected_score,
     thinknet_from_loopnet,
+    value_wdl,
 )
-from oxidenet.sandbox.__main__ import value_wdl
-from oxidenet.sandbox.actor import (
-    Position,
-    Trajectory,
-    dense_legal,
-    expand,
-    legal_slots,
-    run_net,
-)
-from oxidenet.sandbox.buffer import ReplayBuffer, Samples, make_samples, to_batch
-from oxidenet.sandbox.thinker import children, per_slot, play_lines
+from oxidenet.thinking.expand import dense_legal, expand, legal_slots, per_slot, run_net
+from oxidenet.thinking.lines import children, play_lines
+from oxidenet.thinking.samples import Position, ReplayBuffer, Samples, Trajectory, make_samples, to_batch
 
 OTB, PUZZLE = 0, 1
 """Where a root comes from (`Samples.source`)."""
@@ -109,8 +104,6 @@ class OtbRoots:
 def puzzle_roots(path: Path, limit: int | None = None) -> list[Root]:
     """Every position of the puzzles in a Lichess-format CSV where the solver is to move (after the
     opponent's first move, then after each of its replies), with the solution move."""
-    from oxidenet.puzzles import read_puzzles
-
     roots = []
     for puzzle in read_puzzles(path, limit):
         game = Game(puzzle.fen)
@@ -306,9 +299,6 @@ def evaluate_samples(model: ThinkNet, samples: Samples, args: argparse.Namespace
 
 def evaluate_puzzles(model: ThinkNet, args: argparse.Namespace) -> dict[str, float]:
     """Puzzle accuracy of the prior, the thinker and the thinker without its memory."""
-    from oxidenet.puzzles import read_puzzles, solve_all
-    from oxidenet.uci import Engine, ThinkOptions
-
     puzzles = [(p.fen, p.moves) for p in read_puzzles(args.eval_puzzles, args.eval_puzzle_limit)]
     out = {}
     for name, memory in (("prior", "prior"), ("thinker", "normal"), ("thinker_nomem", "none")):
@@ -431,7 +421,7 @@ def main(argv: list[str] | None = None) -> None:
     config = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
     config.update(model_args)
     (out / "args.json").write_text(json.dumps(config, indent=2))
-    optimizer = model.getOptimizer(args.lr)
+    optimizer = model.make_optimizer(args.lr)
     print(f"{sum(p.numel() for p in model.parameters()):,} parameters, writing to {out}", flush=True)
 
     otb = OtbRoots(args.data, min_elo=args.min_elo, split="train", val_fraction=args.val_fraction, min_ply=args.min_ply)

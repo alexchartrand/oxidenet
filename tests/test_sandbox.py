@@ -10,21 +10,13 @@ torch = pytest.importorskip("torch")
 from oxidenet._core import Tablebase
 from oxidenet.game import Game
 from oxidenet.models import LoopNet
-from oxidenet.sandbox import (
-    ReplayBuffer,
-    exact_value,
-    expand,
-    lambda_returns,
-    make_samples,
-    mate_test,
-    nstep_returns,
-    play_games,
-    policy_targets,
-    random_positions,
-    value_metrics,
-)
-from oxidenet.sandbox.__main__ import losses, main
-from oxidenet.sandbox.actor import MAX_MOVES
+from oxidenet.sandbox.evaluate import mate_test, value_metrics
+from oxidenet.sandbox.positions import exact_value, random_positions
+from oxidenet.sandbox.selfplay import play_games
+from oxidenet.sandbox.train import losses, main
+from oxidenet.thinking.expand import MAX_MOVES, expand
+from oxidenet.thinking.samples import ReplayBuffer, make_samples
+from oxidenet.thinking.targets import lambda_returns, nstep_returns, policy_targets
 
 GAMMA = 0.9
 MATE_IN_ONE = "k7/8/1K6/8/8/8/7Q/8 w - - 0 1"  # Qh8#
@@ -143,7 +135,7 @@ def test_policy_gradient_raises_moves_with_positive_advantage() -> None:
 
     def logp_move() -> float:
         with torch.no_grad():
-            from oxidenet.sandbox.actor import net_outputs
+            from oxidenet.thinking.expand import net_outputs
 
             logits, _ = net_outputs(model.eval(), batch["planes"].float(), batch["slots"])
             return torch.log_softmax(logits, -1)[0, batch["move"][0]].item()

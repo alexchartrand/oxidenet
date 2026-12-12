@@ -218,6 +218,6 @@ class LoopNet(nn.Module):
                 moves_left.append(full.scatter_(1, idx, left.float().masked_fill(pad, 0.0)))
         return torch.stack(policies), torch.stack(values), torch.stack(moves_left) if moves_left else None
 
-    def getOptimizer(self, lr: float | None = None) -> optim.Optimizer:
+    def make_optimizer(self, lr: float | None = None) -> optim.Optimizer:
         """AdamW at peak learning rate `lr` (default 5e-4)."""
         return optim.AdamW(self.parameters(), lr=5e-4 if lr is None else lr, weight_decay=0.01)

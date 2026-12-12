@@ -9,10 +9,9 @@ torch = pytest.importorskip("torch")
 
 from oxidenet.game import Game
 from oxidenet.models import ThinkNet, build_model, thinknet_from_loopnet
-from oxidenet.sandbox.actor import dense_legal
-from oxidenet.sandbox.buffer import to_batch
-from oxidenet.sandbox.thinker import per_slot
-from oxidenet.thinktrain import (
+from oxidenet.thinking.expand import dense_legal, per_slot
+from oxidenet.thinking.samples import to_batch
+from oxidenet.training.thinknet import (
     OTB,
     PUZZLE,
     OtbRoots,
@@ -187,7 +186,7 @@ def test_freeze_prior_trains_the_reader_only(tmp_path: Path, oxg: Path, loopnet:
 
 
 def test_main_runs_and_continues(tmp_path: Path, oxg: Path, loopnet: Path) -> None:
-    from oxidenet.uci import load_model
+    from oxidenet.checkpoint import load_model
 
     puzzles = tmp_path / "puzzles.csv"
     puzzles.write_text(PUZZLES)
@@ -263,7 +262,7 @@ def test_build_puzzle_set(tmp_path: Path) -> None:
     counts = module.build(source, exclude, tmp_path / "out", heldout=2, max_rating_deviation=100, min_plays=100, seed=0)
     assert counts == {"read": 9, "excluded": 2, "filtered": 2, "heldout": 2, "train": 3}
 
-    from oxidenet.puzzles import read_puzzles
+    from oxidenet.evaluation.puzzles import read_puzzles
 
     held = read_puzzles(tmp_path / "out/puzzles-heldout.csv")
     train = read_puzzles(tmp_path / "out/puzzles-train.csv")

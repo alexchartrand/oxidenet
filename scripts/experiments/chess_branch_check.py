@@ -144,9 +144,9 @@ def main() -> None:
     p.add_argument("--out", type=Path, default=None)
     args = p.parse_args()
 
+    from oxidenet.checkpoint import load_model
     from oxidenet.game import Game
-    from oxidenet.sandbox.actor import expand, legal_slots, run_net, terminal_value
-    from oxidenet.uci import load_model
+    from oxidenet.thinking.expand import expand, legal_slots, run_net, terminal_value
 
     rng = random.Random(args.seed)
     fens = sample_positions(args.pgns, args.positions, rng)

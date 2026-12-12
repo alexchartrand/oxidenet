@@ -4,7 +4,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from oxidenet.puzzles import read_puzzles, report, solve
+from oxidenet.evaluation.puzzles import read_puzzles, report, solve
 
 
 class FixedEngine:
@@ -53,9 +53,9 @@ def test_read_and_report(tmp_path: Path) -> None:
 
 
 def test_lockstep_batch_matches_one_at_a_time() -> None:
+    from oxidenet.engine import Engine
+    from oxidenet.evaluation.puzzles import solve_all
     from oxidenet.models import LoopNet
-    from oxidenet.puzzles import solve_all
-    from oxidenet.uci import Engine
 
     torch.manual_seed(0)
     engine = Engine(LoopNet(dim=32, heads=4, enc_layers=1, loop_layers=1, iterations=1).eval())

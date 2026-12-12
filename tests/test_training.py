@@ -45,7 +45,7 @@ def test_losses_combine_policy_and_value() -> None:
 
 
 def test_moves_left_loss_targets_the_move_played_in_mated_games() -> None:
-    from oxidenet.training.trainer import moves_left_loss
+    from oxidenet.training.policy import moves_left_loss
 
     policy = torch.tensor([2, 5, 7])
     mate_plies = torch.tensor([3, 0, 1])  # plies to mate after the move: 2, (no mate), 0
@@ -85,7 +85,7 @@ def make_trainer(data: Path, out: Path, save_every: int = 0) -> Trainer:
     model = MLP(hidden=16, depth=1)
     ds = OxgDataset(data, batch_size=1)
     config = TrainConfig(epochs=2, warmup_steps=2, save_every=save_every, log_every=1000)
-    return Trainer(model, model.getOptimizer(), ds, ds, out, torch.device("cpu"), config)
+    return Trainer(model, model.make_optimizer(), ds, ds, out, torch.device("cpu"), config)
 
 
 def test_resume_mid_epoch_matches_uninterrupted_run(tmp_path: Path) -> None:
@@ -128,12 +128,12 @@ def test_amp_training_on_cuda(tmp_path: Path) -> None:
     model = MLP(hidden=64, depth=2).to(device)
     ds = OxgDataset(data, batch_size=2)
     config = TrainConfig(epochs=3, warmup_steps=1, save_every=1, log_every=1000)
-    trainer = Trainer(model, model.getOptimizer(), ds, ds, tmp_path / "run", device, config)
+    trainer = Trainer(model, model.make_optimizer(), ds, ds, tmp_path / "run", device, config)
     assert trainer.amp
     best = trainer.fit()
     assert math.isfinite(best) and trainer.scaler.get_scale() > 0
 
-    resumed = Trainer(model, model.getOptimizer(), ds, ds, tmp_path / "run", device, config)
+    resumed = Trainer(model, model.make_optimizer(), ds, ds, tmp_path / "run", device, config)
     resumed.resume(tmp_path / "run" / "last.pt")
     assert resumed.scaler.get_scale() == trainer.scaler.get_scale()
 
@@ -148,7 +148,7 @@ class _Net(torch.nn.Module):
 
 
 def test_init_weights_loads_widens_and_keeps_new_layers(tmp_path: Path) -> None:
-    from oxidenet.training import init_weights
+    from oxidenet.checkpoint import init_weights
 
     old = _Net(inputs=3)
     torch.save({"model": old.state_dict()}, tmp_path / "best.pt")

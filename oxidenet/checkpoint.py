@@ -1,4 +1,4 @@
-"""Saving and restoring training state."""
+"""Saving and restoring networks and training state."""
 
 from __future__ import annotations
 
@@ -7,6 +7,12 @@ from pathlib import Path
 from typing import Any
 
 import torch
+
+from oxidenet.models import MLP, build_model, thinknet_from_loopnet
+
+# Looped networks: refinement iterations per move when playing or evaluating, whatever the training
+# maximum was (iteration 1 scores as well as 2-8 on puzzles and is the fastest; see docs/results.md).
+PLAY_ITERATIONS = 1
 
 
 @dataclass
@@ -129,3 +135,38 @@ def _grew_along_one_dim(old: torch.Size, new: torch.Size) -> bool:
         return False
     changed = [(o, n) for o, n in zip(old, new) if o != n]
     return len(changed) == 1 and changed[0][0] < changed[0][1]
+
+
+def load_model(path: Path, device: torch.device | str = "cpu", fresh_reader: bool = False) -> torch.nn.Module:
+    """The network stored in a training checkpoint, in eval mode. A LoopNet is rebuilt from the run's
+    saved settings and runs PLAY_ITERATIONS iterations (with `fresh_reader`, it becomes the prior of a
+    ThinkNet with a new reader); a ThinkNet is rebuilt from its run's settings; an MLP's layer sizes are
+    read from the weights."""
+    ckpt = torch.load(path, map_location=device, weights_only=False)
+    state, args = ckpt["model"], ckpt.get("args", {})
+    if fresh_reader:
+        if args.get("model") != "loopnet":
+            raise ValueError(f"--fresh-reader needs a LoopNet checkpoint, {path} is {args.get('model', 'mlp')!r}")
+        torch.manual_seed(0)
+        model, _ = thinknet_from_loopnet(args, state, prior_iterations=PLAY_ITERATIONS)
+        return model.to(device).eval()
+    if args.get("model") == "thinknet":
+        model = build_model(args)
+        model.load_state_dict(state)
+        return model.to(device).eval()
+    if args.get("model") == "loopnet":
+        model = build_model(args)
+        model.load_state_dict(state)
+        model.iterations = PLAY_ITERATIONS
+        return model.to(device).eval()
+    if "value.0.weight" not in state:
+        raise ValueError(f"{path} was saved before the value head was added: retrain it")
+    trunk = [k for k in state if k.startswith("trunk.") and k.endswith(".weight")]
+    model = MLP(
+        hidden=state["policy.weight"].shape[1],
+        depth=len(trunk),
+        value_hidden=state["value.0.weight"].shape[0],
+        moves_left="moves_left.weight" in state,
+    )
+    model.load_state_dict(state)
+    return model.to(device).eval()

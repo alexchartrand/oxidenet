@@ -6,16 +6,11 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from oxidenet.checkpoint import load_model
+from oxidenet.engine import Engine, ThinkOptions, centipawns
+from oxidenet.engine.uci import parse_position, uci_loop
 from oxidenet.game import POLICY_SIZE, STARTING_FEN, Game
 from oxidenet.models import LOSS, MLP, WIN
-from oxidenet.uci import (
-    Engine,
-    ThinkOptions,
-    centipawns,
-    load_model,
-    parse_position,
-    uci_loop,
-)
 
 
 def run(engine: Engine, *commands: str) -> list[str]:

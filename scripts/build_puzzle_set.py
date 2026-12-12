@@ -8,7 +8,7 @@ https://database.lichess.org/lichess_db_puzzle.csv.zst) without DeepMind's 10k e
     <out_dir>/puzzles-heldout.csv   --heldout puzzles, for validation during training
 
 in the evaluation set's columns (PuzzleId, Rating, FEN, Moves, Themes), readable by
-`oxidenet.puzzles.read_puzzles` and `oxidenet.thinktrain --puzzles`. Only puzzles with a rating deviation
+`oxidenet.evaluation.puzzles.read_puzzles` and `oxidenet.thinktrain --puzzles`. Only puzzles with a rating deviation
 of at most --max-rating-deviation and at least --min-plays plays are kept.
 """
 

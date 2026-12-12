@@ -31,9 +31,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from oxidenet.checkpoint import load_model
 from oxidenet.data import PositionSet
 from oxidenet.models import LoopNet
-from oxidenet.uci import load_model
 
 TOP_K = 5
 

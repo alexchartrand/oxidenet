@@ -59,7 +59,7 @@ def line_backup(
     equal weights if None). A move without lines keeps its 1-ply q.
 
     q (n_moves,) the 1-ply values, slots (>= n_moves,) the moves' policy indices; root_move (L,),
-    valid (L, D), value (L, D) and reply_prob (L,) as in `thinker.LineArrays` (value for the side to
+    valid (L, D), value (L, D) and reply_prob (L,) as in `lines.LineArrays` (value for the side to
     move at each ply)."""
     if how not in ("min", "mean"):
         raise ValueError(f"unknown branch backup {how!r}")

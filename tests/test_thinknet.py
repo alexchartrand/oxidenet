@@ -11,16 +11,12 @@ from oxidenet._core import Tablebase
 from oxidenet.game import Game
 from oxidenet.models import LoopNet, ThinkNet, build_model
 from oxidenet.models.thinknet import DRAWN, NONE, ROOT_WINS
-from oxidenet.sandbox import (
-    ReplayBuffer,
-    make_samples,
-    play_games,
-    play_lines,
-    random_positions,
-    think,
-)
-from oxidenet.sandbox.__main__ import main, thinker_losses
-from oxidenet.sandbox.actor import MAX_MOVES, dense_legal, legal_slots
+from oxidenet.sandbox.positions import random_positions
+from oxidenet.sandbox.selfplay import play_games
+from oxidenet.sandbox.train import main, thinker_losses
+from oxidenet.thinking.expand import MAX_MOVES, dense_legal, legal_slots
+from oxidenet.thinking.lines import play_lines, think
+from oxidenet.thinking.samples import ReplayBuffer, make_samples
 
 GAMMA = 0.9
 MATE_IN_ONE = "k7/8/1K6/8/8/8/7Q/8 w - - 0 1"  # Qh8#
@@ -252,7 +248,7 @@ def test_play_lines_branch_on_defender_replies() -> None:
 
 
 def test_line_backup() -> None:
-    from oxidenet.sandbox.targets import line_backup
+    from oxidenet.thinking.targets import line_backup
 
     q = np.array([0.1, 0.2, 0.3], np.float32)
     slots = np.array([10, 11, 12, -1])
@@ -277,8 +273,8 @@ def test_line_backup() -> None:
 
 
 def test_reader_children_and_old_checkpoints() -> None:
-    from oxidenet.sandbox.actor import expand
-    from oxidenet.sandbox.thinker import children
+    from oxidenet.thinking.expand import expand
+    from oxidenet.thinking.lines import children
 
     model = tiny_thinknet()
     x, legal, games = roots(FENS)

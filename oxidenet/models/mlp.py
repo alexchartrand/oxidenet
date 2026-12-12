@@ -3,9 +3,6 @@ from torch import nn, optim
 
 from oxidenet.game import NUM_PLANES, POLICY_SIZE
 
-# Value head classes, from the side to move's point of view.
-WIN, DRAW, LOSS = 0, 1, 2
-
 
 class MLP(nn.Module):
     """Shared fully connected trunk with heads for policy logits over POLICY_SIZE moves, value logits
@@ -35,19 +32,6 @@ class MLP(nn.Module):
         h = self.trunk(x)
         return self.policy(h), self.value(h), None if self.moves_left is None else self.moves_left(h)
 
-    def getOptimizer(self, lr: float | None = None) -> optim.Optimizer:
+    def make_optimizer(self, lr: float | None = None) -> optim.Optimizer:
         """AdamW at peak learning rate `lr` (default 1e-3)."""
         return optim.AdamW(self.parameters(), lr=1e-3 if lr is None else lr)
-
-
-def moves_left_plies(moves_left: torch.Tensor) -> torch.Tensor:
-    """Predicted plies to mate after each move (0 = the move mates) from the moves-left outputs, which
-    are trained on log(1 + plies): precise near mate, coarse far from it. Only meaningful for legal
-    moves in positions headed for mate."""
-    return torch.expm1(moves_left.clamp(min=0))
-
-
-def expected_score(value_logits: torch.Tensor) -> torch.Tensor:
-    """P(win) - P(loss) for the side to move, in [-1, 1]."""
-    wdl = torch.softmax(value_logits, dim=-1)
-    return wdl[..., WIN] - wdl[..., LOSS]

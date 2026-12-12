@@ -1,17 +1,58 @@
-"""Replay buffer of self-play positions from the last generations, in memory."""
+"""Training positions: how they are recorded, the samples made from them and the replay buffer of the last
+generations, in memory."""
 
 from __future__ import annotations
 
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import torch
 
 from oxidenet.game import NUM_PLANES
 
-from .actor import MAX_MOVES, Trajectory
+from .expand import MAX_MOVES
 from .targets import lambda_returns, line_backup, nstep_returns, policy_targets
+
+
+@dataclass
+class Position:
+    """A position where a move was chosen during self-play."""
+
+    planes: np.ndarray
+    """(NUM_PLANES, 8, 8) uint8."""
+    slots: np.ndarray
+    """(MAX_MOVES,) int16 policy indices of the legal moves, -1 padding."""
+    q: np.ndarray
+    """(n_moves,) 1-ply value of each legal move, aligned with the slots."""
+    value: float
+    """The network's V(s) for the side to move when the move was chosen."""
+    move: int
+    """Index of the move played in the slots."""
+    behavior_prob: float = 1.0
+    """Probability the acting distribution gave the move played (1 at temperature 0)."""
+    lines: object = None
+    """ThinkNet: the root's lines (a `lines.LineArrays` for this position alone), else None."""
+    budget_policy: np.ndarray | None = None
+    """ThinkNet: the final policy (n_moves,) of the thinker with the bigger budget, if requested."""
+    prior_logits: np.ndarray | None = None
+    """The prior's logits (n_moves,), if the backup's policy target keeps the prior (`targets.policy_targets`)."""
+
+
+@dataclass
+class Trajectory:
+    """One self-play game, from the positions' point of view."""
+
+    start_fen: str
+    endgame: str
+    positions: list[Position] = field(default_factory=list)
+    end_value: float = 0.0
+    """Value of the final position for its side to move: exact (-1 mated, 0 draw) if `terminal`, else
+    the network's V (a truncated game: max plies or the 50-move rule)."""
+    terminal: bool = False
+    result: str = ""
+    """"mate", "draw" or "truncated"."""
+
 
 FIELDS = (
     "planes",
@@ -45,12 +86,12 @@ class Samples:
     For ThinkNet's reader (K = D = 0 otherwise): the root's lines, line_planes (N, K, D, NUM_PLANES, 8, 1)
     uint8 (the binary planes bit-packed along the files), line_move (N, K) int16 policy index of each
     line's root move (-1: no line), line_valid (N, K, D) bool, line_result (N, K, D) int8 (see
-    `thinker.LineArrays`), line_value (N, K, D) float16, and budget_policy (N, MAX_MOVES) float32, the bigger thinker's final policy
+    `lines.LineArrays`), line_value (N, K, D) float16, and budget_policy (N, MAX_MOVES) float32, the bigger thinker's final policy
     aligned with the slots (zeros if not recorded). Full width at ply 1 (width W = MAX_MOVES, else 0):
     child_value (N, W) float16 and child_result (N, W) int8, aligned with the slots. The lines' D-ply
     backup (`targets.line_backup`; the 1-ply values without lines): backup_policy (N, MAX_MOVES)
     float32, softmax(q_backup / tau) (times the prior if `make_samples` is given it), and backup_value (N,) float32, max q_backup. Full-chess roots
-    (`oxidenet.thinktrain`; zeros in self-play): result (N,) float32, the game's result for the side to
+    (`training.thinknet`; zeros in self-play): result (N,) float32, the game's result for the side to
     move (1 / 0 / -1), and source (N,) int8, where the root comes from (`thinktrain.OTB` / `PUZZLE`)."""
 
     planes: np.ndarray

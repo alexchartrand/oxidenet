@@ -5,7 +5,7 @@
 Reads Lichess puzzles (data/puzzles.csv: the 10,000 puzzles of searchless_chess, with
 PuzzleId, Rating, FEN and Moves columns). FEN is the position before the opponent's move, Moves
 starts with that move and then alternates solver and opponent moves. The engine plays every
-solver move with the UCI engine's move choice (oxidenet.uci.Engine). A puzzle is solved when every
+solver move with the UCI engine's move choice (oxidenet.engine.Engine). A puzzle is solved when every
 solver move matches the solution, or when the first move that differs gives checkmate (Lichess
 accepts any mate in one).
 
@@ -30,14 +30,10 @@ from pathlib import Path
 
 import torch
 
+from oxidenet.checkpoint import load_model
+from oxidenet.engine import MOVES_LEFT_MARGIN, Engine
+from oxidenet.engine.uci import add_think_arguments, think_options
 from oxidenet.game import Game
-from oxidenet.uci import (
-    MOVES_LEFT_MARGIN,
-    Engine,
-    add_think_arguments,
-    load_model,
-    think_options,
-)
 
 # Rating buckets for the report: [lo, hi).
 BUCKETS = [(0, 1000), (1000, 1250), (1250, 1500), (1500, 1750), (1750, 2000), (2000, 2250), (2250, 2500), (2500, 4000)]

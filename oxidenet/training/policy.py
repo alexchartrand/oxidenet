@@ -1,4 +1,4 @@
-"""The training loop."""
+"""Training a policy / value network on recorded games: losses, validation and the training loop."""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ import torch
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
+from oxidenet.checkpoint import Checkpoint, load_checkpoint, save_checkpoint
 from oxidenet.data import OxgDataset
 
-from .checkpoint import Checkpoint, load_checkpoint, save_checkpoint
 from .metrics import History, Meter
 from .plot import plot_curves
 
