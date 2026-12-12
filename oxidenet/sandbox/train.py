@@ -9,15 +9,14 @@ the start positions; every target still comes from self-play.
     uv run oxidenet train sandbox --config configs/sandbox/loopnet.yaml
 
 The options are in `config.sandbox`. Each run writes to runs/sandbox/<timestamp>/ (or --out):
-    gen-<n>.pt      checkpoint after generation n (model, optimizer, config)
+    last.pt         checkpoint of the latest generation (weights, optimizer, config), overwritten each time
+    gen-<n>.pt      weights and config after generation n, every `training.save_every` generations and the last
     config.yaml     the run's options
     metrics.jsonl   one line per generation: self-play stats, losses, tablebase evaluation
 """
 
 from __future__ import annotations
 
-import json
-import math
 import random
 import time
 from collections import Counter
@@ -29,10 +28,10 @@ import torch
 from oxidenet._core import Tablebase
 from oxidenet.checkpoint import read_checkpoint
 from oxidenet.config import SandboxConfig
-from oxidenet.models import Lines, ThinkNet, build_model, value_wdl
-from oxidenet.thinking.expand import dense_legal, net_outputs, per_slot
+from oxidenet.models import ThinkNet, build_model, value_wdl
+from oxidenet.thinking.expand import net_outputs
 from oxidenet.thinking.samples import ReplayBuffer, make_samples
-from oxidenet.training.common import save_config
+from oxidenet.training.common import log_metrics, optimizer_step, read_batch, save_config, save_generation
 
 from .evaluate import (
     lookahead_chooser,
@@ -99,25 +98,8 @@ def thinker_losses(
     thinker's policy, their average or the lines' backup (`final_target`); "prior_policy" against the reader's final policy,
     detached, or the 1-ply target (`prior_target`); "final_value" and "prior_value" against the soft WDL
     of the value targets (see `losses`)."""
-    slots = batch["slots"].to(device)
-    wide = batch["child_value"].shape[1] > 0
-    lines = Lines(
-        batch["line_planes"],
-        batch["line_move"],
-        batch["line_valid"],
-        batch["line_result"],
-        batch["line_value"],
-        branch,
-        batch["slots"] if wide else None,
-        batch["child_value"] if wide else None,
-        batch["child_result"] if wide else None,
-    ).to(device)
-    prior, prior_v, final, final_v = model.read(
-        batch["planes"].to(device).float(), dense_legal(slots), lines, line_grad=line_grad
-    )
-    legal = slots >= 0
-    logp_prior = torch.where(legal, torch.log_softmax(per_slot(prior, slots).float(), -1), 0.0)
-    logp_final = torch.where(legal, torch.log_softmax(per_slot(final, slots).float(), -1), 0.0)
+    read = read_batch(model, batch, device, branch=branch, line_grad=line_grad)
+    logp_prior, logp_final = read.logp_prior, read.logp_final
 
     one_ply = batch["policy"].to(device)
     if final_target == "1ply":
@@ -141,8 +123,8 @@ def thinker_losses(
     return {
         "final_policy": -(target * logp_final).sum(-1).mean(),
         "prior_policy": -(p_target * logp_prior).sum(-1).mean(),
-        "final_value": -(wdl * torch.log_softmax(final_v.float(), -1)).sum(-1).mean(),
-        "prior_value": -(wdl * torch.log_softmax(prior_v.float(), -1)).sum(-1).mean(),
+        "final_value": -(wdl * torch.log_softmax(read.final_value.float(), -1)).sum(-1).mean(),
+        "prior_value": -(wdl * torch.log_softmax(read.prior_value.float(), -1)).sum(-1).mean(),
     }
 
 
@@ -164,7 +146,6 @@ def run(config: SandboxConfig, *, out: Path, device: torch.device, init_from: Pa
     np_rng = np.random.default_rng(config.training.seed)
     endgames = config.data.endgames
     save_config(out, config, "oxidenet train sandbox" + (f" --init-from {init_from}" if init_from else ""))
-    saved_config = config.model_dump(mode="json")
 
     tb = Tablebase(str(config.data.tablebases))
     missing = [eg for eg in endgames if eg not in tb.endgames]
@@ -265,10 +246,7 @@ def run(config: SandboxConfig, *, out: Path, device: torch.device, init_from: Pa
                 )
                 parts = {"policy_loss": p_loss, "value_loss": v_loss}
             loss = p_loss + config.training.value_weight * v_loss
-            optimizer.zero_grad(set_to_none=True)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            optimizer.step()
+            optimizer_step(model, optimizer, loss)
             sums.update({"policy_loss": p_loss.item(), "value_loss": v_loss.item()})
             if thinknet:
                 sums.update({f"loss_{k}": v.item() for k, v in parts.items()})
@@ -312,19 +290,11 @@ def run(config: SandboxConfig, *, out: Path, device: torch.device, init_from: Pa
                 row.update({f"{name}/{k}": v for k, v in result.items()})
         row.update(time_play=t_play, time_train=t_train, time_total=time.time() - t0)
 
-        torch.save(
-            {
-                "model": model.state_dict(),
-                "optimizer": optimizer.state_dict(),
-                "config": saved_config,
-                "generation": gen,
-            },
-            out / f"gen-{gen:03d}.pt",
-        )
-        with open(out / "metrics.jsonl", "a") as f:
-            f.write(
-                json.dumps({k: (None if isinstance(v, float) and math.isnan(v) else v) for k, v in row.items()}) + "\n"
-            )
+        save_generation(
+            out, model, optimizer, config, gen,
+            every=config.training.save_every, last=gen == config.training.generations,
+        )  # fmt: skip
+        log_metrics(out, row)
         print(_summary(row), flush=True)
 
 

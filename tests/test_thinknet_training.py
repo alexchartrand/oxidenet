@@ -199,7 +199,7 @@ def test_anchor_losses_match_the_roots_anchors(oxg: Path, loopnet: Path) -> None
 
 def test_freeze_prior_trains_the_reader_only(tmp_path: Path, oxg: Path, loopnet: Path) -> None:
     out = tmp_path / "run"
-    train(loopnet, out, *small(oxg), "training.generations=2", "training.freeze_prior=1", "model.reader_layers=1",
+    train(loopnet, out, *small(oxg), "training.generations=2", "training.save_every=1", "training.freeze_prior=1", "model.reader_layers=1",
           "thinking.wide=true", "targets.keep_prior=true", "targets.value=mean", "training.anchor_batch=4")  # fmt: skip
     start = torch.load(loopnet, weights_only=False)["model"]
     gens = [torch.load(out / f"gen-00{g}.pt", weights_only=False)["model"] for g in (1, 2)]

@@ -25,12 +25,14 @@ The options are in `config.thinknet`. No games are played. Each generation:
    move (prior and final), the drift of the targets, mean z - V_prior, and the mean V_prior itself (inflation: it should
    stay put); with `evaluation.puzzles`, puzzle accuracy of the prior and of the thinker (with and without its memory).
 
+The run directory gets config.yaml, metrics.jsonl (a line per generation), last.pt (overwritten every generation, with the
+optimizer's state) and the weights alone in gen-<n>.pt every `training.save_every` generations.
+
 The backup target's argmax is a training target only: at play time the reader picks the move.
 """
 
 from __future__ import annotations
 
-import json
 import math
 import random
 import time
@@ -48,17 +50,16 @@ from oxidenet.engine import Engine, ThinkOptions
 from oxidenet.evaluation.puzzles import read_puzzles, solve_all
 from oxidenet.game import Game
 from oxidenet.models import (
-    Lines,
     ThinkNet,
     build_model,
     expected_score,
     thinknet_from_loopnet,
     value_wdl,
 )
-from oxidenet.thinking.expand import dense_legal, expand, legal_slots, per_slot, run_net
+from oxidenet.thinking.expand import expand, legal_slots, run_net
 from oxidenet.thinking.lines import children, play_lines
 from oxidenet.thinking.samples import Position, ReplayBuffer, Samples, Trajectory, make_samples, to_batch
-from oxidenet.training.common import save_config
+from oxidenet.training.common import log_metrics, optimizer_step, read_batch, save_config, save_generation
 
 OTB, PUZZLE = 0, 1
 """Where a root comes from (`Samples.source`)."""
@@ -188,25 +189,8 @@ def train_losses(
     (prior value on the game result) over OTB roots and "puzzle" (final policy on the solution move) over
     puzzle roots (0 when the batch has none). Statistics (per root): prior_top1 / final_top1, the labelled
     move is the top move; v_prior; drift, z - V_prior; z."""
-    slots = batch["slots"].to(device)
-    wide = batch["child_value"].shape[1] > 0
-    lines = Lines(
-        batch["line_planes"],
-        batch["line_move"],
-        batch["line_valid"],
-        batch["line_result"],
-        batch["line_value"],
-        branch,
-        batch["slots"] if wide else None,
-        batch["child_value"] if wide else None,
-        batch["child_result"] if wide else None,
-    ).to(device)
-    prior, prior_v, final, final_v = model.read(
-        batch["planes"].to(device).float(), dense_legal(slots), lines, line_grad=line_grad
-    )
-    legal = slots >= 0
-    logp_prior = torch.where(legal, torch.log_softmax(per_slot(prior, slots).float(), -1), 0.0)
-    logp_final = torch.where(legal, torch.log_softmax(per_slot(final, slots).float(), -1), 0.0)
+    read = read_batch(model, batch, device, branch=branch, line_grad=line_grad)
+    legal, logp_prior, logp_final = read.legal, read.logp_prior, read.logp_final
     target = batch["backup_policy" if final_target == "backup" else "policy"].to(device)
     z = batch["value"].to(device)
     wdl = value_wdl(z)
@@ -218,12 +202,12 @@ def train_losses(
     def masked_mean(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         return (x * mask).sum() / mask.sum().clamp(min=1)
 
-    log_prior_v = torch.log_softmax(prior_v.float(), -1)
+    log_prior_v = torch.log_softmax(read.prior_value.float(), -1)
     result_wdl = value_wdl(batch["result"].to(device))
     losses = {
         "final_policy": -(target * logp_final).sum(-1).mean(),
         "prior_policy": -(logp_final.detach().exp() * logp_prior).sum(-1).mean(),
-        "final_value": masked_mean(-(wdl * torch.log_softmax(final_v.float(), -1)).sum(-1), valued),
+        "final_value": masked_mean(-(wdl * torch.log_softmax(read.final_value.float(), -1)).sum(-1), valued),
         "prior_value": masked_mean(-(wdl * log_prior_v).sum(-1), valued),
         "human": masked_mean(-logp_prior.gather(1, move[:, None]).squeeze(1), otb),
         "result": masked_mean(-(result_wdl * log_prior_v).sum(-1), otb),
@@ -234,8 +218,8 @@ def train_losses(
             # Top move among the legal ones (the padding's log-probabilities are 0, above every legal one).
             "prior_top1": (logp_prior.masked_fill(~legal, -math.inf).argmax(-1) == move).float(),
             "final_top1": (logp_final.masked_fill(~legal, -math.inf).argmax(-1) == move).float(),
-            "v_prior": expected_score(prior_v.float()),
-            "drift": z - expected_score(prior_v.float()),
+            "v_prior": expected_score(read.prior_value.float()),
+            "drift": z - expected_score(read.prior_value.float()),
             "z": z,
             "source": source,
         }
@@ -331,7 +315,6 @@ def run(config: ThinkNetTrainConfig, *, out: Path, device: torch.device, init_fr
     ckpt, _ = read_checkpoint(init_from)
     model = load(config, ckpt).to(device)
     save_config(out, config, f"oxidenet train thinknet --init-from {init_from}")
-    saved_config = config.model_dump(mode="json")
     optimizer = model.make_optimizer(config.training.lr)
     print(f"{sum(p.numel() for p in model.parameters()):,} parameters, writing to {out}", flush=True)
 
@@ -375,10 +358,7 @@ def run(config: ThinkNetTrainConfig, *, out: Path, device: torch.device, init_fr
         return row
 
     def record(row: dict[str, float]) -> None:
-        with open(out / "metrics.jsonl", "a") as f:
-            f.write(
-                json.dumps({k: (None if isinstance(v, float) and math.isnan(v) else v) for k, v in row.items()}) + "\n"
-            )
+        log_metrics(out, row)
         print(summary(row), flush=True)
 
     if config.evaluation.every:
@@ -409,10 +389,7 @@ def run(config: ThinkNetTrainConfig, *, out: Path, device: torch.device, init_fr
                 if config.training.anchor_batch and gen > config.training.freeze_prior:
                     losses.update(anchor_losses(model, otb.positions, config.training.anchor_batch, anchor_rng, device))
                 loss = total_loss(losses, config)
-            optimizer.zero_grad(set_to_none=True)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            optimizer.step()
+            optimizer_step(model, optimizer, loss)
             sums.update({k: v.item() for k, v in losses.items()})
             sums["loss"] += loss.item()
         model.eval()
@@ -426,15 +403,10 @@ def run(config: ThinkNetTrainConfig, *, out: Path, device: torch.device, init_fr
         t_total = time.time() - t0
         row.update(time_think=t_think, time_train=t_train, time_eval=t_total - t_think - t_train, time_total=t_total)
 
-        torch.save(
-            {
-                "model": model.state_dict(),
-                "optimizer": optimizer.state_dict(),
-                "config": saved_config,
-                "generation": gen,
-            },
-            out / f"gen-{gen:03d}.pt",
-        )
+        save_generation(
+            out, model, optimizer, config, gen,
+            every=config.training.save_every, last=gen == config.training.generations,
+        )  # fmt: skip
         record(row)
 
 

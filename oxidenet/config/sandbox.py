@@ -55,6 +55,7 @@ class Training(Section):
     entropy_weight: float = option(0.01, "pg: entropy bonus on the policy")
     is_clip: float = option(2.0, "pg: cap on the importance weight pi(move) / behavior prob")
     line_grad: bool = option(True, "ThinkNet: train the encoder through the line positions too")
+    save_every: int = option(5, "keep gen-<n>.pt every N generations, and the last (0: only the last)", ge=0)
     seed: int = option(0, "seed of the weights and the games")
 
 

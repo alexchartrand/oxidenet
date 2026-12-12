@@ -50,6 +50,7 @@ class Training(Section):
     puzzle_value: bool = option(True, "puzzle roots train the values too, not only the policies")
     line_grad: bool = option(False, "train the encoder through the line positions too (memory heavy)")
     amp: bool = option(False, "mixed precision on CUDA (bfloat16)")
+    save_every: int = option(5, "keep gen-<n>.pt every N generations, and the last (0: only the last)", ge=0)
     seed: int = option(0, "seed of the reader's weights and the sampling")
 
 
