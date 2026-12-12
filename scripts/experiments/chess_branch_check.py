@@ -1,7 +1,7 @@
 """Branching in real chess, against Stockfish: does the lines' backup target (docs/results.md, "Why branching
 helps in training") behave as in the endgame sandbox, and does adaptive branching pay?
 
-    uv run --with chess python scripts/chess_branch_check.py runs/best.pt <stockfish> <games.pgn>... \
+    uv run --with chess python scripts/experiments/chess_branch_check.py runs/best.pt <stockfish> <games.pgn>... \
         --positions 4000 --workers 60 --device cuda --out chess_branch.json
 
 Roots are random positions (ply >= 12, game not over) from the PGNs. The LoopNet prior plays the lines as

@@ -1,0 +1,18 @@
+# Small local run on the sample database (see CLAUDE.md: WSL has ~10 GB of RAM):
+#   uv run oxidenet train policy --config configs/policy/sample.yaml
+data:
+  path: data/sample.oxg
+
+model:
+  name: loopnet
+  dim: 128
+  heads: 4
+  enc_layers: 2
+  loop_layers: 1
+
+training:
+  epochs: 1
+  batch_size: 256
+
+validation:
+  max_batches: 10

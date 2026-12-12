@@ -92,7 +92,7 @@ class Samples:
     backup (`targets.line_backup`; the 1-ply values without lines): backup_policy (N, MAX_MOVES)
     float32, softmax(q_backup / tau) (times the prior if `make_samples` is given it), and backup_value (N,) float32, max q_backup. Full-chess roots
     (`training.thinknet`; zeros in self-play): result (N,) float32, the game's result for the side to
-    move (1 / 0 / -1), and source (N,) int8, where the root comes from (`thinktrain.OTB` / `PUZZLE`)."""
+    move (1 / 0 / -1), and source (N,) int8, where the root comes from (`training.thinknet.OTB` / `PUZZLE`)."""
 
     planes: np.ndarray
     slots: np.ndarray

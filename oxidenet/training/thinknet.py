@@ -1,51 +1,48 @@
 """ThinkNet on full chess, warm-started from a LoopNet (docs/backlog.md, "Step 3: warm start on full games").
 
-    uv run python -m oxidenet.thinktrain --init-from runs/loopnet/<run>/best.pt --data data/otb.oxg \\
-        --device cuda --branch 2 --branch-backup mean --wide
+    uv run oxidenet train thinknet --config configs/thinknet/phase2b.yaml --init-from runs/best.pt
 
-No games are played. Each generation:
+The options are in `config.thinknet`. No games are played. Each generation:
 
-1. N root positions: human positions from the .oxg file (train split, replayed from the game's start so
-   that repetitions see the history) and, with --puzzles, a --puzzle-fraction of Lichess puzzle positions
-   where the solver is to move.
-2. With the current network: every legal move's child (the 1-ply q, and the children the reader sees
-   with --wide), then K lines of D plies from each root, split on the opponent's top-B replies at ply 2
+1. Root positions: human positions from the .oxg file (train split, replayed from the game's start so that
+   repetitions see the history) and a share `data.puzzle_fraction` of Lichess puzzle positions where the solver is
+   to move.
+2. With the current network: every legal move's child (the 1-ply q, and the children the reader sees with
+   `thinking.wide`), then K lines of D plies from each root, split on the opponent's top-B replies at ply 2
    (`thinking.lines.play_lines`).
-3. Targets (`thinking.samples.make_samples`, value target "backup"): q_backup per root move, the lines'
-   ends combined over the branches by --branch-backup (min, or the prior-weighted mean), the 1-ply q for
-   moves without lines; policy target softmax(q_backup / tau), or prior * exp(q_backup / tau) with
-   --target-prior; value target z = max q_backup, or its mean under the policy target with --value-target
-   mean. Into a replay buffer of the last --buffer-generations.
-4. Training (`train_losses`): the reader's final policy toward the backup target, the prior distilled
-   from the final policy (detached), both values toward z. Anchors against drift: cross-entropy of the
-   prior on the human move (--human-weight) and of the prior value on the game result (--result-weight),
-   on the batch's OTB roots, or with --anchor-batch N on N fresh OTB positions per step (they need no
-   lines; a few thousand reused roots are memorised); cross-entropy of the final policy on the puzzle solution move (--puzzle-weight,
-   puzzle roots only; 0 by default). During the first --freeze-prior generations only the reader trains
-   (the LoopNet's weights, so the prior and the targets' values, stay fixed).
-5. Evaluation, also before training (generation 0), on fixed held-out OTB roots (val split): the losses, top-1 agreement with the human move
-   (prior and final), and the drift of the targets, mean z - V_prior, and the mean V_prior itself (inflation: it
-   should stay put); with --eval-puzzles, puzzle
-   accuracy of the prior and of the thinker (with and without its memory).
+3. Targets (`thinking.samples.make_samples`, value target "backup"): q_backup per root move, the lines' ends combined
+   over the branches by `targets.branch_backup`, the 1-ply q for moves without lines; policy target
+   softmax(q_backup / tau), or prior * exp(q_backup / tau) with `targets.keep_prior`; value target z = max q_backup, or
+   its mean under the policy target. Into a replay buffer of the last `training.buffer_generations`.
+4. Training (`train_losses`): the reader's final policy toward the backup target, the prior distilled from the final
+   policy (detached), both values toward z. Anchors against drift: cross-entropy of the prior on the human move and of
+   the prior value on the game result, on the batch's game roots, or with `training.anchor_batch` on that many fresh
+   positions per step (they need no lines; a few thousand reused roots are memorised); cross-entropy of the final policy
+   on the puzzle solution move (`training.puzzle_weight`, 0 by default). During the first `training.freeze_prior`
+   generations only the reader trains (the LoopNet's weights, so the prior and the targets' values, stay fixed).
+
+5. Evaluation, also before training (generation 0), on fixed held-out roots: the losses, top-1 agreement with the human
+   move (prior and final), the drift of the targets, mean z - V_prior, and the mean V_prior itself (inflation: it should
+   stay put); with `evaluation.puzzles`, puzzle accuracy of the prior and of the thinker (with and without its memory).
 
 The backup target's argmax is a training target only: at play time the reader picks the move.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import math
 import random
 import time
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 import torch
 
+from oxidenet.checkpoint import read_checkpoint, run_config
+from oxidenet.config import ThinkNetTrainConfig
 from oxidenet.data import PositionSet
 from oxidenet.engine import Engine, ThinkOptions
 from oxidenet.evaluation.puzzles import read_puzzles, solve_all
@@ -61,6 +58,7 @@ from oxidenet.models import (
 from oxidenet.thinking.expand import dense_legal, expand, legal_slots, per_slot, run_net
 from oxidenet.thinking.lines import children, play_lines
 from oxidenet.thinking.samples import Position, ReplayBuffer, Samples, Trajectory, make_samples, to_batch
+from oxidenet.training.common import save_config
 
 OTB, PUZZLE = 0, 1
 """Where a root comes from (`Samples.source`)."""
@@ -258,32 +256,34 @@ def anchor_losses(
     }
 
 
-def total_loss(losses: dict[str, torch.Tensor], args: argparse.Namespace) -> torch.Tensor:
+def total_loss(losses: dict[str, torch.Tensor], config: ThinkNetTrainConfig) -> torch.Tensor:
     return (
         losses["final_policy"]
         + losses["prior_policy"]
-        + args.value_weight * (losses["final_value"] + losses["prior_value"])
-        + args.human_weight * losses["human"]
-        + args.result_weight * losses["result"]
-        + args.puzzle_weight * losses["puzzle"]
+        + config.training.value_weight * (losses["final_value"] + losses["prior_value"])
+        + config.training.human_weight * losses["human"]
+        + config.training.result_weight * losses["result"]
+        + config.training.puzzle_weight * losses["puzzle"]
     )
 
 
-def autocast(args: argparse.Namespace):
-    enabled = args.amp and str(args.device).startswith("cuda")
+def autocast(config: ThinkNetTrainConfig, device: torch.device | str):
+    enabled = config.training.amp and str(device).startswith("cuda")
     return torch.autocast("cuda", dtype=torch.bfloat16, enabled=enabled)
 
 
 @torch.no_grad()
-def evaluate_samples(model: ThinkNet, samples: Samples, args: argparse.Namespace) -> dict[str, float]:
+def evaluate_samples(
+    model: ThinkNet, samples: Samples, config: ThinkNetTrainConfig, device: torch.device | str
+) -> dict[str, float]:
     """Mean losses and statistics of `model` on held-out samples (by source)."""
     model.eval()
     sums: Counter[str] = Counter()
     stat_parts: dict[str, list[torch.Tensor]] = {}
-    for start in range(0, len(samples), args.batch_size):
-        idx = np.arange(start, min(start + args.batch_size, len(samples)))
-        with autocast(args):
-            losses, stats = train_losses(model, to_batch(samples, idx), args.device, branch=args.branch)
+    for start in range(0, len(samples), config.training.batch_size):
+        idx = np.arange(start, min(start + config.training.batch_size, len(samples)))
+        with autocast(config, device):
+            losses, stats = train_losses(model, to_batch(samples, idx), device, branch=config.thinking.branch)
         for k, v in losses.items():
             sums[k] += v.item() * len(idx)
         for k, v in stats.items():
@@ -297,13 +297,15 @@ def evaluate_samples(model: ThinkNet, samples: Samples, args: argparse.Namespace
     return out
 
 
-def evaluate_puzzles(model: ThinkNet, args: argparse.Namespace) -> dict[str, float]:
+def evaluate_puzzles(model: ThinkNet, config: ThinkNetTrainConfig, device: torch.device | str) -> dict[str, float]:
     """Puzzle accuracy of the prior, the thinker and the thinker without its memory."""
-    puzzles = [(p.fen, p.moves) for p in read_puzzles(args.eval_puzzles, args.eval_puzzle_limit)]
+    puzzles = [(p.fen, p.moves) for p in read_puzzles(config.evaluation.puzzles, config.evaluation.puzzle_limit)]
     out = {}
     for name, memory in (("prior", "prior"), ("thinker", "normal"), ("thinker_nomem", "none")):
-        options = ThinkOptions(args.lines, args.line_depth, args.branch, args.wide, memory)
-        engine = Engine(model, args.device, moves_left_margin=0, think_options=options)
+        options = ThinkOptions(
+            config.model.lines, config.model.line_depth, config.thinking.branch, config.thinking.wide, memory
+        )
+        engine = Engine(model, device, moves_left_margin=0, think_options=options)
         solved = []
         for first in range(0, len(puzzles), 256):
             solved += solve_all(engine, puzzles[first : first + 256])
@@ -311,142 +313,65 @@ def evaluate_puzzles(model: ThinkNet, args: argparse.Namespace) -> dict[str, flo
     return out
 
 
-def load(args: argparse.Namespace) -> tuple[ThinkNet, dict]:
-    """The ThinkNet to train and its settings: a LoopNet checkpoint becomes its prior with a new reader,
-    a ThinkNet checkpoint continues."""
-    ckpt = torch.load(args.init_from, map_location="cpu", weights_only=False)
-    ckpt_args = ckpt.get("args", {})
-    if ckpt_args.get("model") == "loopnet":
-        model, model_args = thinknet_from_loopnet(
-            ckpt_args,
-            ckpt["model"],
-            reader_layers=args.reader_layers,
-            lines=args.lines,
-            depth=args.line_depth,
-            prior_iterations=args.prior_iterations,
-        )
-    elif ckpt_args.get("model") == "thinknet":
-        model = build_model(ckpt_args)
-        model.load_state_dict(ckpt["model"])
-        model_args = {
-            k: ckpt_args[k]
-            for k in ("model", "dim", "heads", "enc_layers", "loop_layers", "reader_layers", "prior_iterations")
-        }
-        model_args.update(lines=args.lines, line_depth=args.line_depth)
-    else:
-        raise SystemExit(f"--init-from needs a LoopNet or ThinkNet checkpoint, not {ckpt_args.get('model', 'mlp')!r}")
-    return model, model_args
+def load(config: ThinkNetTrainConfig, ckpt: dict) -> ThinkNet:
+    """The network to train: a LoopNet checkpoint becomes the prior of a ThinkNet with a new reader, a ThinkNet
+    checkpoint continues."""
+    if run_config(ckpt)["model"]["name"] == "loopnet":
+        return thinknet_from_loopnet(config.model, ckpt["model"])
+    model = build_model(config.model)
+    model.load_state_dict(ckpt["model"])
+    return model
 
 
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--init-from", type=Path, required=True, help="LoopNet (warm start) or ThinkNet checkpoint")
-    p.add_argument("--out", type=Path, default=None, help="run directory (default runs/thinknet/<timestamp>)")
-    p.add_argument("--device", default="cpu")
-    p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--amp", action="store_true", help="bfloat16 autocast in training (CUDA)")
-
-    d = p.add_argument_group("roots")
-    d.add_argument("--data", type=Path, required=True, help=".oxg games (use data/sample.oxg locally)")
-    d.add_argument("--min-elo", type=int, default=2100)
-    d.add_argument("--val-fraction", type=float, default=0.02)
-    d.add_argument("--min-ply", type=int, default=8, help="roots at least this many plies into their game")
-    d.add_argument("--puzzles", type=Path, default=None, help="Lichess-format puzzle CSV for puzzle roots")
-    d.add_argument("--puzzle-fraction", type=float, default=0.0, help="share of each generation's roots")
-    d.add_argument(
-        "--puzzle-limit", type=int, default=200_000, help="puzzles read from --puzzles (its first ones; 0: all)"
-    )
-
-    m = p.add_argument_group("model")
-    m.add_argument("--lines", type=int, default=4, help="root lines K")
-    m.add_argument("--line-depth", type=int, default=4, help="plies per line D")
-    m.add_argument("--branch", type=int, default=1, help="opponent replies B at ply 2 (K x B lines)")
-    m.add_argument("--wide", action="store_true", help="the reader also sees every legal move's child")
-    m.add_argument("--reader-layers", type=int, default=2, help="warm start: reader transformer layers")
-    m.add_argument("--prior-iterations", type=int, default=1, help="warm start: the LoopNet's play iterations")
-
-    t = p.add_argument_group("targets and training")
-    t.add_argument("--branch-backup", choices=["min", "mean"], default="min")
-    t.add_argument("--final-target", choices=["backup", "1ply"], default="backup")
-    t.add_argument("--gamma", type=float, default=1.0, help="discount per ply in the backup (1: none)")
-    t.add_argument("--tau", type=float, default=0.05, help="policy target softmax(q_backup / tau)")
-    t.add_argument("--target-prior", action="store_true", help="policy target prior * exp(q_backup / tau)")
-    t.add_argument(
-        "--value-target",
-        choices=["max", "mean"],
-        default="max",
-        help="z: max of q_backup, or its mean under the policy target",
-    )
-    t.add_argument("--freeze-prior", type=int, default=0, help="first generations that train the reader only")
-    t.add_argument("--repetition", type=int, default=2, help="a line repeating a position this often is a draw")
-    t.add_argument("--generations", type=int, default=20)
-    t.add_argument("--roots", type=int, default=4096, help="roots per generation")
-    t.add_argument("--train-steps", type=int, default=200, help="optimizer steps per generation")
-    t.add_argument("--batch-size", type=int, default=128)
-    t.add_argument("--buffer-generations", type=int, default=4)
-    t.add_argument("--lr", type=float, default=1e-4)
-    t.add_argument("--value-weight", type=float, default=1.0)
-    t.add_argument("--human-weight", type=float, default=0.1, help="anchor: prior on the human move")
-    t.add_argument("--result-weight", type=float, default=0.1, help="anchor: prior value on the game result")
-    t.add_argument(
-        "--anchor-batch",
-        type=int,
-        default=0,
-        help="fresh OTB positions per step for the two anchors (0: the batch's roots)",
-    )
-    t.add_argument("--no-puzzle-value", action="store_true", help="puzzle roots train the policies, not the values")
-    t.add_argument("--puzzle-weight", type=float, default=0.0, help="final policy on the puzzle solution move")
-    t.add_argument(
-        "--line-grad", action="store_true", help="train the encoder through the line positions too (memory heavy)"
-    )
-
-    e = p.add_argument_group("evaluation")
-    e.add_argument("--eval-roots", type=int, default=1024, help="held-out OTB roots (val split)")
-    e.add_argument("--eval-puzzles", type=Path, default=None, help="puzzle CSV for puzzle accuracy each eval")
-    e.add_argument("--eval-puzzle-limit", type=int, default=1000)
-    e.add_argument("--eval-every", type=int, default=1, help="generations between evaluations (0: never)")
-    return p.parse_args(argv)
-
-
-def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv)
-    torch.manual_seed(args.seed)
-    rng = np.random.default_rng(args.seed)
-    random.seed(args.seed)
-    out = args.out or Path("runs/thinknet") / datetime.now().strftime("%Y%m%d-%H%M%S")
-    out.mkdir(parents=True, exist_ok=True)
-
-    model, model_args = load(args)
-    model.to(args.device)
-    config = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
-    config.update(model_args)
-    (out / "args.json").write_text(json.dumps(config, indent=2))
-    optimizer = model.make_optimizer(args.lr)
+def run(config: ThinkNetTrainConfig, *, out: Path, device: torch.device, init_from: Path) -> None:
+    """Trains from the checkpoint `init_from` (`load`), writing everything to `out`."""
+    torch.manual_seed(config.training.seed)
+    rng = np.random.default_rng(config.training.seed)
+    random.seed(config.training.seed)
+    ckpt, _ = read_checkpoint(init_from)
+    model = load(config, ckpt).to(device)
+    save_config(out, config, f"oxidenet train thinknet --init-from {init_from}")
+    saved_config = config.model_dump(mode="json")
+    optimizer = model.make_optimizer(config.training.lr)
     print(f"{sum(p.numel() for p in model.parameters()):,} parameters, writing to {out}", flush=True)
 
-    otb = OtbRoots(args.data, min_elo=args.min_elo, split="train", val_fraction=args.val_fraction, min_ply=args.min_ply)
-    puzzles = puzzle_roots(args.puzzles, args.puzzle_limit or None) if args.puzzles and args.puzzle_fraction > 0 else []
+    otb = OtbRoots(
+        config.data.path,
+        min_elo=config.data.min_elo,
+        split="train",
+        val_fraction=config.data.val_fraction,
+        min_ply=config.data.min_ply,
+    )
+    puzzles = (
+        puzzle_roots(config.data.puzzles, config.data.puzzle_limit or None)
+        if config.data.puzzles and config.data.puzzle_fraction > 0
+        else []
+    )
     val_roots = OtbRoots(
-        args.data, min_elo=args.min_elo, split="val", val_fraction=args.val_fraction, min_ply=args.min_ply
-    ).sample(args.eval_roots, np.random.default_rng(12345))
+        config.data.path,
+        min_elo=config.data.min_elo,
+        split="val",
+        val_fraction=config.data.val_fraction,
+        min_ply=config.data.min_ply,
+    ).sample(config.evaluation.roots, np.random.default_rng(12345))
     think = dict(
-        lines=args.lines,
-        depth=args.line_depth,
-        branch=args.branch,
-        wide=args.wide,
-        gamma=args.gamma,
-        tau=args.tau,
-        branch_backup=args.branch_backup,
-        repetition=args.repetition,
-        device=args.device,
-        target_prior=args.target_prior,
-        value_target=args.value_target,
+        lines=config.model.lines,
+        depth=config.model.line_depth,
+        branch=config.thinking.branch,
+        wide=config.thinking.wide,
+        gamma=config.targets.gamma,
+        tau=config.targets.tau,
+        branch_backup=config.targets.branch_backup,
+        repetition=config.thinking.repetition,
+        device=device,
+        target_prior=config.targets.keep_prior,
+        value_target=config.targets.value,
     )
 
     def evaluate() -> dict[str, float]:
-        row = evaluate_samples(model, root_samples(model, val_roots, **think), args)
-        if args.eval_puzzles:
-            row.update(evaluate_puzzles(model, args))
+        row = evaluate_samples(model, root_samples(model, val_roots, **think), config, device)
+        if config.evaluation.puzzles:
+            row.update(evaluate_puzzles(model, config, device))
         return row
 
     def record(row: dict[str, float]) -> None:
@@ -456,32 +381,34 @@ def main(argv: list[str] | None = None) -> None:
             )
         print(summary(row), flush=True)
 
-    if args.eval_every:
+    if config.evaluation.every:
         record({"generation": 0, **evaluate()})
-    buffer = ReplayBuffer(args.buffer_generations)
-    anchor_rng = np.random.default_rng([args.seed, 1])  # its own stream: the roots don't depend on --anchor-batch
-    for gen in range(1, args.generations + 1):
+    buffer = ReplayBuffer(config.training.buffer_generations)
+    anchor_rng = np.random.default_rng(
+        [config.training.seed, 1]
+    )  # its own stream: the roots don't depend on anchor_batch
+    for gen in range(1, config.training.generations + 1):
         t0 = time.time()
-        n_puzzle = round(args.roots * args.puzzle_fraction) if puzzles else 0
-        roots = otb.sample(args.roots - n_puzzle, rng)
+        n_puzzle = round(config.training.roots * config.data.puzzle_fraction) if puzzles else 0
+        roots = otb.sample(config.training.roots - n_puzzle, rng)
         roots += [puzzles[i] for i in rng.integers(0, len(puzzles), n_puzzle)] if n_puzzle else []
         samples = root_samples(model, roots, **think)
         buffer.add(gen, samples)
         t_think = time.time() - t0
 
         model.train()
-        model.base.requires_grad_(gen > args.freeze_prior)
+        model.base.requires_grad_(gen > config.training.freeze_prior)
         sums: Counter[str] = Counter()
-        for _ in range(args.train_steps):
-            batch = buffer.sample(args.batch_size, rng)
-            with autocast(args):
+        for _ in range(config.training.steps):
+            batch = buffer.sample(config.training.batch_size, rng)
+            with autocast(config, device):
                 losses, _ = train_losses(
-                    model, batch, args.device, branch=args.branch, line_grad=args.line_grad,
-                    final_target=args.final_target, puzzle_value=not args.no_puzzle_value,
+                    model, batch, device, branch=config.thinking.branch, line_grad=config.training.line_grad,
+                    final_target=config.targets.final_policy, puzzle_value=config.training.puzzle_value,
                 )  # fmt: skip
-                if args.anchor_batch and gen > args.freeze_prior:
-                    losses.update(anchor_losses(model, otb.positions, args.anchor_batch, anchor_rng, args.device))
-                loss = total_loss(losses, args)
+                if config.training.anchor_batch and gen > config.training.freeze_prior:
+                    losses.update(anchor_losses(model, otb.positions, config.training.anchor_batch, anchor_rng, device))
+                loss = total_loss(losses, config)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -493,14 +420,19 @@ def main(argv: list[str] | None = None) -> None:
 
         row: dict[str, float] = {"generation": gen, "roots": len(roots), "buffer": len(buffer)}
         row["train_z"] = float(samples.value.mean())
-        row.update({f"train/{k}": v / max(args.train_steps, 1) for k, v in sums.items()})
-        if args.eval_every and gen % args.eval_every == 0:
+        row.update({f"train/{k}": v / max(config.training.steps, 1) for k, v in sums.items()})
+        if config.evaluation.every and gen % config.evaluation.every == 0:
             row.update(evaluate())
         t_total = time.time() - t0
         row.update(time_think=t_think, time_train=t_train, time_eval=t_total - t_think - t_train, time_total=t_total)
 
         torch.save(
-            {"model": model.state_dict(), "optimizer": optimizer.state_dict(), "args": config, "generation": gen},
+            {
+                "model": model.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "config": saved_config,
+                "generation": gen,
+            },
             out / f"gen-{gen:03d}.pt",
         )
         record(row)
@@ -527,7 +459,3 @@ def summary(row: dict[str, float]) -> str:
             f"total {row['time_total'] / 60:.1f} min"
         )
     return ", ".join(parts)
-
-
-if __name__ == "__main__":
-    main()

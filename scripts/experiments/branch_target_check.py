@@ -1,4 +1,4 @@
-"""Usage: uv run python scripts/branch_target_check.py <gen.pt>[,<gen.pt>...] <roots per endgame> <out.json>
+"""Usage: uv run python scripts/experiments/branch_target_check.py <gen.pt>[,<gen.pt>...] <roots per endgame> <out.json>
 
 How good is the lines' D-ply backup target with B = 1, 2, 3 defender branches, against the tablebase?
 With B > 1 the branches are combined by the min (`--branch-backup min`, rows "B=2") or the prior-weighted
@@ -18,8 +18,8 @@ import numpy as np
 import torch
 
 from oxidenet._core import Tablebase
+from oxidenet.checkpoint import load_model
 from oxidenet.game import Game
-from oxidenet.models import build_model
 from oxidenet.sandbox.positions import exact_value, random_positions
 from oxidenet.thinking.expand import expand, terminal_value
 from oxidenet.thinking.lines import play_lines
@@ -47,10 +47,7 @@ def child_exact(game: Game, move: str) -> float:
 
 rows = {}
 for ckpt_path in sys.argv[1].split(","):
-    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    model = build_model(ckpt["args"])
-    model.load_state_dict(ckpt["model"])
-    model.eval()
+    model = load_model(Path(ckpt_path))
     exps = expand(model, games, GAMMA, 2)
     qstar = [np.array([-GAMMA * child_exact(g, m) for m in e.moves]) for g, e in zip(games, exps)]
     vstar = np.array([exact_value(d, GAMMA) for *_, d in roots])

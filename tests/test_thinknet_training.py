@@ -7,6 +7,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from oxidenet.checkpoint import read_checkpoint
+from oxidenet.cli import main
+from oxidenet.config import LoopNetConfig, ThinkNetConfig
 from oxidenet.game import Game
 from oxidenet.models import ThinkNet, build_model, thinknet_from_loopnet
 from oxidenet.thinking.expand import dense_legal, per_slot
@@ -17,7 +20,6 @@ from oxidenet.training.thinknet import (
     OtbRoots,
     Root,
     anchor_losses,
-    main,
     puzzle_roots,
     root_samples,
     train_losses,
@@ -52,15 +54,39 @@ def oxg(tmp_path: Path) -> Path:
 @pytest.fixture
 def loopnet(tmp_path: Path) -> Path:
     torch.manual_seed(0)
-    args = {"model": "loopnet", "dim": 32, "heads": 4, "enc_layers": 1, "loop_layers": 1, "iterations": 2}
+    config = LoopNetConfig(dim=32, heads=4, enc_layers=1, loop_layers=1, iterations=2, moves_left=False)
     path = tmp_path / "loopnet.pt"
-    torch.save({"model": build_model(args).state_dict(), "args": args}, path)
+    torch.save({"model": build_model(config).state_dict(), "config": {"model": config.model_dump()}}, path)
     return path
 
 
+def train(init_from: Path, out: Path, *overrides: str) -> None:
+    assert (
+        main(["train", "thinknet", "--init-from", str(init_from), "--out", str(out), "--device", "cpu", *overrides])
+        == 0
+    )
+
+
+def small(oxg: Path) -> list[str]:
+    return [
+        f"data.path={oxg}",
+        "data.min_elo=0",
+        "data.val_fraction=0.5",
+        "data.min_ply=2",
+        "model.lines=2",
+        "model.line_depth=2",
+        "training.roots=8",
+        "training.steps=2",
+        "training.batch_size=4",
+        "evaluation.roots=4",
+    ]
+
+
 def tiny_thinknet(loopnet: Path) -> ThinkNet:
-    ckpt = torch.load(loopnet, weights_only=False)
-    return thinknet_from_loopnet(ckpt["args"], ckpt["model"], reader_layers=1, lines=2, depth=2)[0].eval()
+    config = ThinkNetConfig(
+        dim=32, heads=4, enc_layers=1, loop_layers=1, prior_iterations=1, reader_layers=1, lines=2, line_depth=2
+    )
+    return thinknet_from_loopnet(config, read_checkpoint(loopnet)[0]["model"]).eval()
 
 
 def test_otb_roots_keep_the_history(oxg: Path) -> None:
@@ -173,10 +199,8 @@ def test_anchor_losses_match_the_roots_anchors(oxg: Path, loopnet: Path) -> None
 
 def test_freeze_prior_trains_the_reader_only(tmp_path: Path, oxg: Path, loopnet: Path) -> None:
     out = tmp_path / "run"
-    main(["--init-from", str(loopnet), "--out", str(out), "--data", str(oxg), "--min-elo", "0", "--val-fraction", "0.5",
-          "--min-ply", "2", "--roots", "8", "--train-steps", "2", "--batch-size", "4", "--eval-roots", "4", "--lines", "2",
-          "--line-depth", "2", "--reader-layers", "1", "--generations", "2", "--freeze-prior", "1", "--wide",
-          "--target-prior", "--value-target", "mean", "--anchor-batch", "4"])  # fmt: skip
+    train(loopnet, out, *small(oxg), "training.generations=2", "training.freeze_prior=1", "model.reader_layers=1",
+          "thinking.wide=true", "targets.keep_prior=true", "targets.value=mean", "training.anchor_batch=4")  # fmt: skip
     start = torch.load(loopnet, weights_only=False)["model"]
     gens = [torch.load(out / f"gen-00{g}.pt", weights_only=False)["model"] for g in (1, 2)]
     base = [k for k in gens[0] if k.startswith("base.")]
@@ -192,41 +216,16 @@ def test_main_runs_and_continues(tmp_path: Path, oxg: Path, loopnet: Path) -> No
     puzzles.write_text(PUZZLES)
     out = tmp_path / "run"
     common = [
-        "--data",
-        str(oxg),
-        "--min-elo",
-        "0",
-        "--val-fraction",
-        "0.5",
-        "--min-ply",
-        "2",
-        "--roots",
-        "8",
-        "--train-steps",
-        "2",
-        "--batch-size",
-        "4",
-        "--eval-roots",
-        "4",
-        "--lines",
-        "2",
-        "--line-depth",
-        "2",
-        "--branch",
-        "2",
-        "--branch-backup",
-        "mean",
-        "--wide",
-        "--puzzles",
-        str(puzzles),
-        "--puzzle-fraction",
-        "0.25",
-        "--eval-puzzles",
-        str(puzzles),
-        "--puzzle-weight",
-        "0.5",
+        *small(oxg),
+        "thinking.branch=2",
+        "targets.branch_backup=mean",
+        "thinking.wide=true",
+        f"data.puzzles={puzzles}",
+        "data.puzzle_fraction=0.25",
+        f"evaluation.puzzles={puzzles}",
+        "training.puzzle_weight=0.5",
     ]
-    main(["--init-from", str(loopnet), "--out", str(out), "--generations", "2", "--reader-layers", "1", *common])
+    train(loopnet, out, *common, "training.generations=2", "model.reader_layers=1")
     rows = [json.loads(line) for line in (out / "metrics.jsonl").read_text().splitlines()]
     assert [r["generation"] for r in rows] == [0, 1, 2]  # generation 0: before training
     assert all({"val/drift", "val/v_prior", "puzzles/thinker_nomem"} <= r.keys() for r in rows)
@@ -235,7 +234,7 @@ def test_main_runs_and_continues(tmp_path: Path, oxg: Path, loopnet: Path) -> No
     assert isinstance(model, ThinkNet) and len(model.reader) == 1
 
     again = tmp_path / "again"
-    main(["--init-from", str(out / "gen-002.pt"), "--out", str(again), "--generations", "1", *common])
+    train(out / "gen-002.pt", again, *common, "training.generations=1")
     assert (again / "gen-001.pt").exists()
 
 

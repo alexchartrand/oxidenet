@@ -1,7 +1,7 @@
 from collections.abc import Mapping
 from typing import Any
 
-from torch import nn
+from oxidenet.config.models import LoopNetConfig, MlpConfig, ThinkNetConfig
 
 from .heads import DRAW, LOSS, WIN, expected_score, moves_left_plies, value_wdl
 from .loopnet import LoopNet
@@ -24,58 +24,34 @@ __all__ = [
 ]
 
 
-def build_model(args: Mapping[str, Any]) -> nn.Module:
-    """The network described by a run's settings (main.py's options, as saved in checkpoints).
-    Runs saved before the `model` option existed are MLPs. The moves-left head exists when the run
-    trains it (`moves_left_weight` > 0; runs from before that option have none)."""
-    moves_left = args.get("moves_left_weight", 0) > 0
-    if args.get("model") == "thinknet":
+def build_model(config: MlpConfig | LoopNetConfig | ThinkNetConfig) -> MLP | LoopNet | ThinkNet:
+    """A network with fresh weights from its settings."""
+    if isinstance(config, ThinkNetConfig):
         return ThinkNet(
-            dim=args["dim"],
-            heads=args["heads"],
-            enc_layers=args["enc_layers"],
-            reader_layers=args["reader_layers"],
-            lines=args["lines"],
-            depth=args["line_depth"],
-            loop_layers=args.get("loop_layers", 0),
-            prior_iterations=args.get("prior_iterations", 0),
+            dim=config.dim,
+            heads=config.heads,
+            enc_layers=config.enc_layers,
+            reader_layers=config.reader_layers,
+            lines=config.lines,
+            depth=config.line_depth,
+            loop_layers=config.loop_layers,
+            prior_iterations=config.prior_iterations,
         )
-    if args.get("model", "mlp") == "loopnet":
+    if isinstance(config, LoopNetConfig):
         return LoopNet(
-            dim=args["dim"],
-            heads=args["heads"],
-            enc_layers=args["enc_layers"],
-            loop_layers=args["loop_layers"],
-            iterations=args["iterations"],
-            moves_left=moves_left,
+            dim=config.dim,
+            heads=config.heads,
+            enc_layers=config.enc_layers,
+            loop_layers=config.loop_layers,
+            iterations=config.iterations,
+            moves_left=config.moves_left,
         )
-    return MLP(hidden=args["hidden"], depth=args["depth"], moves_left=moves_left)
+    return MLP(hidden=config.hidden, depth=config.depth, value_hidden=config.value_hidden, moves_left=config.moves_left)
 
 
-def thinknet_from_loopnet(
-    loopnet_args: Mapping[str, Any],
-    loopnet_state: Mapping[str, Any],
-    *,
-    reader_layers: int = 2,
-    lines: int = 4,
-    depth: int = 4,
-    prior_iterations: int = 1,
-) -> tuple[ThinkNet, dict[str, Any]]:
-    """A ThinkNet whose prior is a trained LoopNet (its moves-left head dropped) and whose reader is new,
-    with the settings to save in its checkpoints (`build_model` rebuilds it from them). The new reader
-    starts as the identity on the prior's policy; its value head is untrained. `prior_iterations`: the
-    looped-block iterations the LoopNet plays with (1, see uci.PLAY_ITERATIONS)."""
-    args = {
-        "model": "thinknet",
-        "dim": loopnet_args["dim"],
-        "heads": loopnet_args["heads"],
-        "enc_layers": loopnet_args["enc_layers"],
-        "loop_layers": loopnet_args["loop_layers"],
-        "reader_layers": reader_layers,
-        "lines": lines,
-        "line_depth": depth,
-        "prior_iterations": prior_iterations,
-    }
-    model = build_model(args)
+def thinknet_from_loopnet(config: ThinkNetConfig, loopnet_state: Mapping[str, Any]) -> ThinkNet:
+    """A ThinkNet whose prior is a trained LoopNet of the same sizes (its moves-left head dropped) and whose
+    reader is new: it starts as the identity on the prior's policy; its value head is untrained."""
+    model = build_model(config)
     model.load_base(dict(loopnet_state))
-    return model, args
+    return model

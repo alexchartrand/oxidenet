@@ -8,12 +8,14 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from oxidenet._core import Tablebase
+from oxidenet.checkpoint import load_model
+from oxidenet.cli import main
 from oxidenet.game import Game
-from oxidenet.models import LoopNet, ThinkNet, build_model
+from oxidenet.models import LoopNet, ThinkNet
 from oxidenet.models.thinknet import DRAWN, NONE, ROOT_WINS
 from oxidenet.sandbox.positions import random_positions
 from oxidenet.sandbox.selfplay import play_games
-from oxidenet.sandbox.train import main, thinker_losses
+from oxidenet.sandbox.train import thinker_losses
 from oxidenet.thinking.expand import MAX_MOVES, dense_legal, legal_slots
 from oxidenet.thinking.lines import play_lines, think
 from oxidenet.thinking.samples import ReplayBuffer, make_samples
@@ -143,8 +145,14 @@ def test_think_and_selfplay_samples() -> None:
 @pytest.mark.parametrize(
     "extra",
     [
-        ["--final-target", "mix"],
-        ["--final-target", "backup", "--value-target", "backup", "--branch", "2", "--wide", "--branch-backup", "mean"],
+        ["targets.final_policy=mix"],
+        [
+            "targets.final_policy=backup",
+            "targets.value=backup",
+            "thinking.branch=2",
+            "thinking.wide=true",
+            "targets.branch_backup=mean",
+        ],
     ],
 )
 def test_main_thinknet_generation_and_ablation(tmp_path, extra: list[str]) -> None:
@@ -153,51 +161,36 @@ def test_main_thinknet_generation_and_ablation(tmp_path, extra: list[str]) -> No
         pytest.skip("no tablebases in data/tablebases (tools/dtm-build)")
     main(
         [
-            "--tablebases",
-            str(tables),
-            "--endgames",
-            "KQvK",
+            "train",
+            "sandbox",
+            "--device",
+            "cpu",
             "--out",
             str(tmp_path),
-            "--generations",
-            "1",
-            "--games",
-            "3",
-            "--max-plies",
-            "6",
-            "--train-steps",
-            "2",
-            "--batch-size",
-            "4",
-            "--dim",
-            "16",
-            "--heads",
-            "2",
-            "--enc-layers",
-            "1",
-            "--reader-layers",
-            "1",
-            "--model",
-            "thinknet",
-            "--act",
-            "thinker",
-            "--lines",
-            "2",
-            "--line-depth",
-            "2",
-            "--eval-value",
-            "3",
-            "--eval-mate",
-            "2",
-            "--eval-max-plies",
-            "4",
+            f"data.tablebases={tables}",
+            "data.endgames=[KQvK]",
+            "training.generations=1",
+            "selfplay.games=3",
+            "selfplay.max_plies=6",
+            "training.steps=2",
+            "training.batch_size=4",
+            "model.name=thinknet",
+            "model.dim=16",
+            "model.heads=2",
+            "model.enc_layers=1",
+            "model.reader_layers=1",
+            "model.lines=2",
+            "model.line_depth=2",
+            "selfplay.act=thinker",
+            "evaluation.value_positions=3",
+            "evaluation.mate_positions=2",
+            "evaluation.max_plies=4",
             *extra,
         ]
     )
     row = json.loads((tmp_path / "metrics.jsonl").read_text())
     assert "thinker/mate_rate" in row and "thinker_nomem/mate_rate" in row and "loss_final_policy" in row
-    ckpt = torch.load(tmp_path / "gen-001.pt", weights_only=False)
-    assert isinstance(build_model(ckpt["args"]), ThinkNet)
+    assert isinstance(load_model(tmp_path / "gen-001.pt"), ThinkNet)
 
     from oxidenet.sandbox.ablation import main as ablate
 

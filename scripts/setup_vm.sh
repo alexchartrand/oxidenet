@@ -58,6 +58,6 @@ cat <<'EOF'
 
 Done. Start training in tmux so it survives SSH disconnects:
   tmux new -s train
-  uv run python -m oxidenet.main --data data/otb.oxg --epochs 10
+  uv run oxidenet train policy --config configs/policy/loopnet-step2.yaml
 (detach: Ctrl-b d, reattach: tmux attach -t train)
 EOF

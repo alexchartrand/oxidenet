@@ -1,9 +1,9 @@
 """Is the lines' backup target better than the prior? Puzzle accuracy of the backup target's argmax
 (docs/backlog.md, ThinkNet step 3, phase 1).
 
-    uv run python scripts/target_puzzle_check.py runs/best.pt --device cuda --limit 2000 --out target_puzzles.json
+    uv run python scripts/experiments/target_puzzle_check.py runs/best.pt --device cuda --limit 2000 --out target_puzzles.json
 
-A LoopNet (or ThinkNet) plays the lines as the trainer does (`thinktrain.root_samples`): every legal move's
+A LoopNet (or ThinkNet) plays the lines as the trainer does (`training.thinknet.root_samples`): every legal move's
 child (the 1-ply q), K root lines of D plies split on the opponent's top-B replies at ply 2, the branches
 combined by the min or the prior-weighted mean (`targets.line_backup`), the 1-ply q for moves without
 lines. The engine plays argmax_a q_backup(a) (`uci.Engine`'s rules otherwise: a mate in one is always

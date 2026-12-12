@@ -4,7 +4,6 @@ from .metrics import History, Meter
 from .plot import plot_curves
 from .policy import (
     Losses,
-    TrainConfig,
     Trainer,
     compute_losses,
     evaluate,
@@ -15,7 +14,6 @@ __all__ = [
     "History",
     "Losses",
     "Meter",
-    "TrainConfig",
     "Trainer",
     "compute_losses",
     "evaluate",

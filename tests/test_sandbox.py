@@ -8,12 +8,13 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from oxidenet._core import Tablebase
+from oxidenet.cli import main
 from oxidenet.game import Game
 from oxidenet.models import LoopNet
 from oxidenet.sandbox.evaluate import mate_test, value_metrics
 from oxidenet.sandbox.positions import exact_value, random_positions
 from oxidenet.sandbox.selfplay import play_games
-from oxidenet.sandbox.train import losses, main
+from oxidenet.sandbox.train import losses
 from oxidenet.thinking.expand import MAX_MOVES, expand
 from oxidenet.thinking.samples import ReplayBuffer, make_samples
 from oxidenet.thinking.targets import lambda_returns, nstep_returns, policy_targets
@@ -168,34 +169,25 @@ def test_main_runs_a_generation(tmp_path) -> None:
         pytest.skip("no tablebases in data/tablebases (tools/dtm-build)")
     main(
         [
-            "--tablebases",
-            str(tables),
-            "--endgames",
-            "KQvK",
+            "train",
+            "sandbox",
+            "--device",
+            "cpu",
             "--out",
             str(tmp_path),
-            "--generations",
-            "1",
-            "--games",
-            "4",
-            "--max-plies",
-            "10",
-            "--train-steps",
-            "2",
-            "--batch-size",
-            "8",
-            "--dim",
-            "16",
-            "--heads",
-            "2",
-            "--enc-layers",
-            "1",
-            "--eval-value",
-            "5",
-            "--eval-mate",
-            "2",
-            "--eval-max-plies",
-            "6",
+            f"data.tablebases={tables}",
+            "data.endgames=[KQvK]",
+            "training.generations=1",
+            "selfplay.games=4",
+            "selfplay.max_plies=10",
+            "training.steps=2",
+            "training.batch_size=8",
+            "model.dim=16",
+            "model.heads=2",
+            "model.enc_layers=1",
+            "evaluation.value_positions=5",
+            "evaluation.mate_positions=2",
+            "evaluation.max_plies=6",
         ]
     )
     row = json.loads((tmp_path / "metrics.jsonl").read_text())

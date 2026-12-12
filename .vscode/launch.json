@@ -5,20 +5,16 @@
             "type": "debugpy",
             "request": "launch",
             "name": "Debug LoopNet training (CPU)",
-            "module": "oxidenet.main",
+            "module": "oxidenet",
             "python": "${workspaceFolder}/.venv/bin/python",
             "cwd": "${workspaceFolder}",
             "args": [
-                "--data", "data/sample.oxg",
-                "--model", "loopnet",
-                "--batch-size", "2",
-                "--epochs", "1",
-                "--num-workers", "0",
-                "--max-val-batches", "10",
-                "--log-every", "10",
-                "--no-compile",
-                "--no-amp",
-                "--out", "runs/debug"
+                "train", "policy",
+                "--config", "configs/policy/sample.yaml",
+                "--device", "cpu",
+                "--out", "runs/debug",
+                "training.batch_size=2",
+                "logging.every=10"
             ],
             "env": {
                 "CUDA_VISIBLE_DEVICES": ""

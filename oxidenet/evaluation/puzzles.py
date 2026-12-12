@@ -1,6 +1,6 @@
 """Puzzle accuracy of a trained network, as in DeepMind's searchless_chess (src/puzzles.py).
 
-    uv run python -m oxidenet.puzzles runs/<model>/<timestamp>/best.pt
+    uv run oxidenet eval puzzles runs/<model>/<timestamp>/best.pt
 
 Reads Lichess puzzles (data/puzzles.csv: the 10,000 puzzles of searchless_chess, with
 PuzzleId, Rating, FEN and Moves columns). FEN is the position before the opponent's move, Moves
@@ -28,11 +28,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-import torch
-
-from oxidenet.checkpoint import load_model
 from oxidenet.engine import MOVES_LEFT_MARGIN, Engine
-from oxidenet.engine.uci import add_think_arguments, think_options
+from oxidenet.engine.options import add_engine_arguments, engine_from
 from oxidenet.game import Game
 
 # Rating buckets for the report: [lo, hi).
@@ -116,14 +113,10 @@ def report(puzzles: list[Puzzle], solved: list[bool]) -> str:
     return "\n".join(lines)
 
 
-def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("checkpoint", type=Path, help="training checkpoint (best.pt or last.pt)")
+def main(argv: list[str] | None = None, prog: str | None = None) -> int:
+    p = argparse.ArgumentParser(prog=prog, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--puzzles", type=Path, default=Path("data/puzzles.csv"))
     p.add_argument("--limit", type=int, default=None, help="only the first N puzzles")
-    p.add_argument("--iterations", type=int, default=None, help="looped networks: refinement iterations (default: 1)")
-    p.add_argument("--threads", type=int, default=4, help="PyTorch CPU threads")
-    p.add_argument("--device", default="cpu")
     p.add_argument("--batch", type=int, default=256, help="puzzles solved in lockstep")
     p.add_argument(
         "--moves-left-margin",
@@ -132,14 +125,10 @@ def main(argv: list[str] | None = None) -> int:
         help="winning: the moves-left head picks among moves within this policy ratio of the top (0: off)",
     )
     p.add_argument("--out", type=Path, default=None, help="write puzzle_id,rating,correct per puzzle to this CSV")
-    add_think_arguments(p)
+    add_engine_arguments(p, threads=4)
     args = p.parse_args(argv)
 
-    torch.set_num_threads(args.threads)
-    model = load_model(args.checkpoint, args.device, args.fresh_reader)
-    if args.iterations is not None and hasattr(model, "iterations"):
-        model.iterations = max(0, args.iterations)
-    engine = Engine(model, args.device, moves_left_margin=args.moves_left_margin, think_options=think_options(args))
+    engine = engine_from(args, moves_left_margin=args.moves_left_margin)
     puzzles = read_puzzles(args.puzzles, args.limit)
 
     solved: list[bool] = []
@@ -159,7 +148,3 @@ def main(argv: list[str] | None = None) -> int:
             w.writerows((p.id, p.rating, int(s)) for p, s in zip(puzzles, solved))
     print(report(puzzles, solved))
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

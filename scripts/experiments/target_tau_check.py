@@ -1,7 +1,7 @@
 """The policy target prior * exp(q_backup / tau) and the value target's mean, without training
 (docs/backlog.md, ThinkNet step 3, phase 2a).
 
-    uv run python scripts/target_tau_check.py runs/best.pt --data data/otb.oxg --device cuda --out target_tau.json
+    uv run python scripts/experiments/target_tau_check.py runs/best.pt --data data/otb.oxg --device cuda --out target_tau.json
 
 The network plays the lines as the trainer does (K = 4, D = 4, B = 2, the branches' prior-weighted mean)
 once at every position, then every target is computed from the same q_backup:

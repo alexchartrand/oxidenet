@@ -1,45 +1,32 @@
-"""UCI front end for a trained policy network, to play against it in a chess GUI.
+"""UCI front end for a trained network, to play against it in a chess GUI.
 
     uv run oxidenet-uci runs/<timestamp>/best.pt
 
-There is no search: each move is the network's most likely legal move (or one sampled from its
-policy when the Temperature option is above 0), except that a mate in one is always played,
-moves that stalemate the opponent are avoided, and, when the value head says the side to move is
-winning, so are moves that recreate an earlier position of the game. When winning, a network with a
-moves-left head (trained with --moves-left-weight) plays, among the moves the policy rates at least
-MOVES_LEFT_MARGIN times its top move, the one it expects to mate soonest. The value head's evaluation of the position is
-reported as `info score cp` (or `score mate 1`) before each `bestmove`. Point the GUI at the `oxidenet-uci` script in the
-virtual environment (.venv/bin/oxidenet-uci) with the checkpoint as its argument.
+Point the GUI at the `oxidenet-uci` script in the virtual environment (.venv/bin/oxidenet-uci) with the checkpoint
+as its argument. `engine.Engine` describes how moves are chosen. The value's evaluation of the position is
+reported as `info score cp` (or `score mate 1`) before each `bestmove`.
 
-For a looped network (--model loopnet), the Iterations option (or --iterations) sets how many times
-the refinement block runs per move (default PLAY_ITERATIONS = 1): more iterations, more "thinking", slower moves.
-
-A ThinkNet (docs/brain.md, "ThinkNet: thinking on the board") plays its lines on the board before every move
-(`thinking.lines.think`) and the move comes from the reader's final policy, its value from the
-reader's final value; the filters above apply to them as to any network. Options Lines (K), Depth (D),
-Branch (B) and Wide (--lines, --depth, --branch, --wide; default the model's K and D, B = 1, not wide).
---memory none / shuffle are the ablations (the reader without the lines, or with another position's);
---memory prior plays the prior alone, without thinking.
---fresh-reader wraps a LoopNet checkpoint in a ThinkNet with a new reader (`thinknet_from_loopnet`): its
-policy is the LoopNet's, its value head untrained.
+UCI options, also available on the command line:
+- Temperature: above 0, moves are sampled from the policy.
+- Iterations, LoopNet: how many times the refinement block runs per move (default 1): more "thinking", slower moves.
+- Lines (K), Depth (D), Branch (B) and Wide, ThinkNet: the lines played before every move (default the model's K and
+  D, B = 1, not wide).
+On the command line only: --memory none / shuffle are the ThinkNet ablations (the reader without the lines, or with
+another position's), --memory prior plays the prior alone, without thinking; --fresh-reader wraps a LoopNet checkpoint
+in a ThinkNet with a new reader: its policy is the LoopNet's, its value head untrained.
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
-from pathlib import Path
 from typing import TextIO
 
-import torch
-
-from oxidenet.checkpoint import load_model
 from oxidenet.game import STARTING_FEN
-from oxidenet.models import (
-    ThinkNet,
-)
+from oxidenet.models import ThinkNet
 
-from .engine import Engine, ThinkOptions
+from .engine import Engine
+from .options import add_engine_arguments, engine_from
 
 ENGINE_NAME = "OxideNET"
 ENGINE_AUTHOR = "Alexandre Chartrand"
@@ -127,48 +114,12 @@ def uci_loop(engine: Engine, inp: TextIO = sys.stdin, out: TextIO = sys.stdout) 
         # "stop" and "ponderhit" need nothing (go answers at once); other commands are ignored.
 
 
-def add_think_arguments(p: argparse.ArgumentParser) -> None:
-    """The ThinkNet options shared by the UCI engine and the puzzle evaluation."""
-    t = p.add_argument_group("ThinkNet")
-    t.add_argument("--lines", type=int, default=None, help="root lines K (default: the model's)")
-    t.add_argument("--depth", type=int, default=None, help="plies per line D (default: the model's)")
-    t.add_argument("--branch", type=int, default=1, help="opponent replies B at ply 2 (K x B lines)")
-    t.add_argument("--wide", action="store_true", help="the reader also sees every legal move's child")
-    t.add_argument(
-        "--memory",
-        choices=["normal", "none", "shuffle", "prior"],
-        default="normal",
-        help="ablations: none, shuffle; prior: the prior alone, no thinking",
-    )
-    t.add_argument(
-        "--fresh-reader",
-        action="store_true",
-        help="wrap a LoopNet checkpoint in a ThinkNet with a new reader (policy identical to the LoopNet's)",
-    )
-
-
-def think_options(args: argparse.Namespace) -> ThinkOptions:
-    return ThinkOptions(args.lines, args.depth, args.branch, args.wide, args.memory)
-
-
-def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("checkpoint", type=Path, help="training checkpoint (best.pt or last.pt)")
+def main(argv: list[str] | None = None, prog: str | None = None) -> int:
+    p = argparse.ArgumentParser(prog=prog, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--temperature", type=float, default=0.0, help="sample moves at this temperature (0: best move)")
-    p.add_argument("--threads", type=int, default=1, help="PyTorch CPU threads")
-    p.add_argument("--device", default="cpu")
-    p.add_argument(
-        "--iterations", type=int, default=None, help="looped networks: refinement iterations per move (default: 1)"
-    )
-    add_think_arguments(p)
+    add_engine_arguments(p, threads=1)
     args = p.parse_args(argv)
-
-    torch.set_num_threads(args.threads)
-    model = load_model(args.checkpoint, args.device, args.fresh_reader)
-    if args.iterations is not None and hasattr(model, "iterations"):
-        model.iterations = max(0, args.iterations)
-    engine = Engine(model, args.device, temperature=args.temperature, think_options=think_options(args))
-    uci_loop(engine)
+    uci_loop(engine_from(args, temperature=args.temperature))
     return 0
 
 

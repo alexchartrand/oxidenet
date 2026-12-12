@@ -7,10 +7,11 @@ torch = pytest.importorskip("torch")
 
 from test_data import FOOLS_MATE, _write_oxg
 
+from oxidenet.config import PolicyConfig, load_config
 from oxidenet.data import OxgDataset
 from oxidenet.game import NUM_PLANES, POLICY_SIZE
 from oxidenet.models import DRAW, LOSS, MLP, WIN, expected_score
-from oxidenet.training import Meter, TrainConfig, Trainer, compute_losses
+from oxidenet.training import Meter, Trainer, compute_losses
 
 
 def make_batch(n: int = 6) -> dict[str, torch.Tensor]:
@@ -80,11 +81,17 @@ def test_meter_summary() -> None:
     assert 0 <= m["value_acc"] <= 1 and 0 <= m["top1"] <= m["top5"] <= 1
 
 
+def train_config(data: Path, **options: int) -> PolicyConfig:
+    """Options named `section__option`."""
+    overrides = [f"{k.replace('__', '.')}={v}" for k, v in options.items()]
+    return load_config(PolicyConfig, None, [f"data.path={data}", "logging.every=1000", *overrides])
+
+
 def make_trainer(data: Path, out: Path, save_every: int = 0) -> Trainer:
     torch.manual_seed(0)
     model = MLP(hidden=16, depth=1)
     ds = OxgDataset(data, batch_size=1)
-    config = TrainConfig(epochs=2, warmup_steps=2, save_every=save_every, log_every=1000)
+    config = train_config(data, training__epochs=2, training__warmup_steps=2, logging__save_every=save_every)
     return Trainer(model, model.make_optimizer(), ds, ds, out, torch.device("cpu"), config)
 
 
@@ -127,7 +134,7 @@ def test_amp_training_on_cuda(tmp_path: Path) -> None:
     device = torch.device("cuda")
     model = MLP(hidden=64, depth=2).to(device)
     ds = OxgDataset(data, batch_size=2)
-    config = TrainConfig(epochs=3, warmup_steps=1, save_every=1, log_every=1000)
+    config = train_config(data, training__epochs=3, training__warmup_steps=1, logging__save_every=1)
     trainer = Trainer(model, model.make_optimizer(), ds, ds, tmp_path / "run", device, config)
     assert trainer.amp
     best = trainer.fit()

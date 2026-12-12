@@ -1,0 +1,24 @@
+# Small local ThinkNet run on the sample database, to check that everything works:
+#   uv run oxidenet train thinknet --config configs/thinknet/sample.yaml --init-from runs/best.pt
+data:
+  path: data/sample.oxg
+
+model:
+  lines: 2
+  line_depth: 2
+
+thinking:
+  branch: 2
+  wide: true
+
+targets:
+  branch_backup: mean
+
+training:
+  generations: 1
+  roots: 32
+  steps: 2
+  batch_size: 8
+
+evaluation:
+  roots: 16

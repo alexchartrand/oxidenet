@@ -1,0 +1,41 @@
+# LoopNet on the OTB database: the same settings as runs/loopnet/20261207-201934, plus the endgame games and the
+# moves-left head. For the GPU instance, not for a small machine:
+#   uv run oxidenet train policy --config configs/policy/loopnet-step2.yaml
+data:
+  path: data/otb.oxg
+  # Tablebase-perfect mating games (tools/endgame-gen); null removes them. They also give the moves-left head its
+  # mate examples (OTB games rarely end in mate).
+  endgames: data/endgames.oxg
+  endgame_fraction: 0.07
+  min_elo: 2100
+  val_fraction: 0.02
+  num_workers: 4 # each worker is a separate process
+
+model:
+  name: loopnet
+  dim: 512
+  heads: 8 # 64 per head
+  enc_layers: 12
+  loop_layers: 2
+  iterations: 4
+  moves_left: true
+
+training:
+  epochs: 1 # the learning rate decays to 0 at the end of the last epoch
+  batch_size: 512
+  warmup_steps: 500
+  lr: null # the network's default, 5e-4
+  grad_clip: 1.0
+  value_weight: 0.5
+  moves_left_weight: 0.1
+  amp: true
+  compile: true
+  seed: 0
+
+validation:
+  every: 40000 # also mid-epoch
+  max_batches: 200
+
+logging:
+  every: 100
+  save_every: 5000 # mid-epoch last.pt, for preempted instances

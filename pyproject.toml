@@ -12,6 +12,7 @@ dependencies = [
 ]
 
 [project.scripts]
+oxidenet = "oxidenet.cli:main"
 oxidenet-uci = "oxidenet.engine.uci:main"
 
 [project.optional-dependencies]

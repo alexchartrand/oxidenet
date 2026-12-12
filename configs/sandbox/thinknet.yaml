@@ -1,0 +1,20 @@
+# Endgame sandbox with a ThinkNet and the lines' backup as the target, the settings of think-backup-wide-b2
+# (docs/results.md), which started from a trained sandbox network:
+#   uv run oxidenet train sandbox --config configs/sandbox/thinknet.yaml --init-from runs/sandbox/think-mix/gen-020.pt
+model:
+  name: thinknet
+  lines: 4
+  line_depth: 4
+
+thinking:
+  branch: 2
+  wide: true
+
+selfplay:
+  act: thinker
+  start_dtm: 0 # no curriculum
+
+targets:
+  value: backup
+  final_policy: backup
+  branch_backup: min

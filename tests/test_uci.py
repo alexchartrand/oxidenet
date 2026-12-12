@@ -6,11 +6,13 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from oxidenet.checkpoint import load_model
+from oxidenet.checkpoint import load_model, read_checkpoint
+from oxidenet.config import ThinkNetConfig, parse_model_config
+from oxidenet.config.legacy import convert
 from oxidenet.engine import Engine, ThinkOptions, centipawns
 from oxidenet.engine.uci import parse_position, uci_loop
 from oxidenet.game import POLICY_SIZE, STARTING_FEN, Game
-from oxidenet.models import LOSS, MLP, WIN
+from oxidenet.models import LOSS, MLP, WIN, build_model, thinknet_from_loopnet
 
 
 def run(engine: Engine, *commands: str) -> list[str]:
@@ -181,8 +183,7 @@ def test_moves_left_breaks_near_ties_when_winning(outcome: int, logit_b1b8: floa
 
 
 def loopnet_checkpoint(path: Path) -> Path:
-    from oxidenet.models import build_model
-
+    """In the flat format of the runs from before the sectioned configs."""
     torch.manual_seed(0)
     args = {
         "model": "loopnet",
@@ -193,7 +194,7 @@ def loopnet_checkpoint(path: Path) -> Path:
         "iterations": 2,
         "moves_left_weight": 0.1,
     }
-    model = build_model(args)
+    model = build_model(parse_model_config(convert(args, {})["model"]))
     for p in model.parameters():  # spread the logits so that the move choice isn't a near-tie
         torch.nn.init.normal_(p, std=0.2) if p.dim() > 1 else None
     torch.save({"model": model.state_dict(), "args": args}, path)
@@ -233,13 +234,12 @@ def _mlp_checkpoint(tmp_path: Path) -> Path:
 
 
 def test_thinknet_engine_and_options(tmp_path: Path) -> None:
-    from oxidenet.models import thinknet_from_loopnet
-
-    ckpt = torch.load(loopnet_checkpoint(tmp_path / "loopnet.pt"), weights_only=False)
-    model, args = thinknet_from_loopnet(ckpt["args"], ckpt["model"], lines=2, depth=2)
+    ckpt, _ = read_checkpoint(loopnet_checkpoint(tmp_path / "loopnet.pt"))
+    config = ThinkNetConfig(dim=32, heads=4, enc_layers=1, loop_layers=1, prior_iterations=1, lines=2, line_depth=2)
+    model = thinknet_from_loopnet(config, ckpt["model"])
     torch.nn.init.normal_(model.reader_move[1].weight)  # a reader that changes the policy
     path = tmp_path / "thinknet.pt"
-    torch.save({"model": model.state_dict(), "args": args}, path)
+    torch.save({"model": model.state_dict(), "config": {"model": config.model_dump()}}, path)
     loaded = load_model(path)
     torch.testing.assert_close(loaded.reader_move[1].weight, model.reader_move[1].weight)
 

@@ -1,7 +1,7 @@
 """Checking that a sandbox ThinkNet thinks (docs/brain.md, "Checking that it thinks"): mate-in-n solved vs the
 line depth D, with the memory as is, dropped ("none") or taken from another position ("shuffle").
 
-    uv run python -m oxidenet.sandbox.ablation runs/sandbox/<run>/gen-020.pt --depths 0,1,2,4,8
+    uv run oxidenet eval ablation runs/sandbox/<run>/gen-020.pt --depths 0,1,2,4,8
 
 A mate in n is solved when the thinker, playing the attacker against a perfect tablebase defender, mates
 in at most 2n - 1 plies (the DTM). Also reports the plain mate test (any length up to --max-plies) on
@@ -15,10 +15,9 @@ import json
 import random
 from pathlib import Path
 
-import torch
-
 from oxidenet._core import Tablebase
-from oxidenet.models import ThinkNet, build_model
+from oxidenet.checkpoint import load_model, read_checkpoint
+from oxidenet.models import ThinkNet
 
 from .evaluate import mate_test, policy_chooser, thinker_chooser
 from .positions import random_positions
@@ -36,8 +35,8 @@ def positions_at_dtm(
     return out
 
 
-def main(argv: list[str] | None = None) -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def main(argv: list[str] | None = None, prog: str | None = None) -> None:
+    p = argparse.ArgumentParser(prog=prog, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("checkpoint", type=Path)
     p.add_argument("--tablebases", default="data/tablebases")
     p.add_argument("--endgames", default=None, help="default: the run's")
@@ -54,19 +53,15 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args(argv)
 
-    ckpt = torch.load(args.checkpoint, map_location=args.device, weights_only=False)
-    run = ckpt["args"]
-    model = build_model(run).to(args.device)
-    model.load_state_dict(ckpt["model"])
-    model.eval()
+    _, run = read_checkpoint(args.checkpoint)
+    model = load_model(args.checkpoint, args.device)
     if not isinstance(model, ThinkNet):
         raise SystemExit(f"{args.checkpoint} is not a ThinkNet")
     tb = Tablebase(args.tablebases)
-    endgames = (args.endgames or run["endgames"]).split(",")
-    repetition = run.get("repetition", 2)
+    endgames = args.endgames.split(",") if args.endgames else run["data"]["endgames"]
+    thinking = {"branch": 1, "wide": False, "repetition": 2, **run.get("thinking", {})}
     lines = args.lines if args.lines is not None else model.lines
-    branch = args.branch if args.branch is not None else run.get("branch", 1)
-    wide = run.get("wide", False)
+    branch = args.branch if args.branch is not None else thinking["branch"]
 
     rng = random.Random(12345)
     mate_in = [int(n) for n in args.mate_in.split(",")]
@@ -90,7 +85,9 @@ def main(argv: list[str] | None = None) -> None:
     rows = [evaluate("prior", policy_chooser(model, args.device))]
     for memory in args.memory.split(","):
         for depth in (int(d) for d in args.depths.split(",")):
-            chooser = thinker_chooser(model, lines, depth, repetition, memory, args.device, branch, wide)
+            chooser = thinker_chooser(
+                model, lines, depth, thinking["repetition"], memory, args.device, branch, thinking["wide"]
+            )
             rows.append(evaluate(f"K={lines} B={branch} D={depth} {memory}", chooser))
             print(_fmt(rows[-1]), flush=True)
 
@@ -106,7 +103,3 @@ def main(argv: list[str] | None = None) -> None:
 
 def _fmt(row: dict) -> str:
     return row["name"] + ": " + ", ".join(f"{k} {v:.2f}" for k, v in row.items() if k != "name")
-
-
-if __name__ == "__main__":
-    main()

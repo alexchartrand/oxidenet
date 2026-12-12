@@ -1,26 +1,23 @@
-"""Usage: uv run python scripts/attacker_reply_check.py <gen.pt>[,<gen.pt>...]
+"""Usage: uv run python scripts/experiments/attacker_reply_check.py <gen.pt>[,<gen.pt>...]
 
 Mirror of sandbox.defense for the other half: from defender-to-move roots, after each of the prior's
 top-4 defender moves, is the prior's top attacker reply DTM-optimal (fastest mate)?"""
 
 import random
 import sys
+from pathlib import Path
 
 import numpy as np
-import torch
 
 from oxidenet._core import Tablebase
+from oxidenet.checkpoint import load_model
 from oxidenet.game import Game
-from oxidenet.models import build_model
 from oxidenet.sandbox.positions import random_positions
 from oxidenet.thinking.expand import legal_slots, run_net, terminal_value
 
 tb = Tablebase("data/tablebases")
 for path in sys.argv[1].split(","):
-    ck = torch.load(path, map_location="cpu", weights_only=False)
-    m = build_model(ck["args"])
-    m.load_state_dict(ck["model"])
-    m.eval()
+    m = load_model(Path(path))
     rng = random.Random(12345)
     roots = [
         Game(f)

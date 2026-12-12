@@ -1,0 +1,41 @@
+# Phase 2b, the branch-backup A/B (docs/backlog.md): phase 2a's settings with B = 2 and the mean. GPU instance, ~1 h 30:
+#   uv run oxidenet train thinknet --config configs/thinknet/phase2b.yaml --init-from runs/best.pt --out runs/phase2b/b2-mean
+# The two other runs:
+#   ... --out runs/phase2b/b2-min targets.branch_backup=min
+#   ... --out runs/phase2b/b1 thinking.branch=1
+data:
+  path: data/otb.oxg
+  min_elo: 2100
+  puzzles: data/puzzles-train.csv
+  puzzle_fraction: 0.25
+
+model:
+  lines: 4
+  line_depth: 4
+
+thinking:
+  branch: 2
+  wide: true
+
+targets:
+  keep_prior: true # prior * exp(q / tau)
+  value: mean
+  tau: 0.2
+  branch_backup: mean
+
+training:
+  generations: 20
+  roots: 4096
+  steps: 200
+  batch_size: 128
+  freeze_prior: 2
+  result_weight: 1.0
+  anchor_batch: 512
+  puzzle_value: false # puzzle roots train the policies only
+  amp: true
+
+evaluation:
+  every: 5
+  roots: 1024
+  puzzles: data/puzzles.csv
+  puzzle_limit: 2000

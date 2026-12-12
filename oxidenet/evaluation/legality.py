@@ -1,6 +1,6 @@
 """Has the network learned the rules? How often its unmasked policy picks legal moves.
 
-    uv run python -m oxidenet.legality runs/<model>/<timestamp>/best.pt --data data/sample.oxg
+    uv run oxidenet eval legality runs/<model>/<timestamp>/best.pt --data data/sample.oxg
 
 The policy is read over every move slot (POLICY_SIZE), without the legal-move mask. The report shows,
 for a random sample of positions from each file:
@@ -17,8 +17,8 @@ The MLP is scored on its policy head. A LoopNet's final policy only covers the l
 given, so it is legal by construction; it is scored on its bilinear prior instead (iteration 0,
 from the square tokens alone), the only part of it that scores every slot.
 
-The OTB positions come from held-out games: the checkpoint's validation split (its --val-fraction
-and --min-elo). The endgame file is used whole; a run trained with --endgames has seen those games.
+The OTB positions come from held-out games: the checkpoint's validation split (its val_fraction
+and min_elo). The endgame file is used whole; a run trained with data.endgames has seen those games.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from oxidenet.checkpoint import load_model
+from oxidenet.checkpoint import load_model, read_checkpoint
 from oxidenet.data import PositionSet
 from oxidenet.models import LoopNet
 
@@ -104,10 +104,10 @@ def report(results: dict[str, Legality]) -> str:
     return "\n".join(lines)
 
 
-def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def main(argv: list[str] | None = None, prog: str | None = None) -> int:
+    p = argparse.ArgumentParser(prog=prog, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("checkpoint", type=Path, help="training checkpoint (best.pt or last.pt)")
-    p.add_argument("--data", type=Path, default=Path("data/otb.oxg"), help="OTB games (.oxg)")
+    p.add_argument("--data", type=Path, required=True, help="OTB games (.oxg; locally data/sample.oxg)")
     p.add_argument(
         "--endgames", type=Path, default=Path("data/endgames.oxg"), help="endgame games (.oxg); 'none' to skip"
     )
@@ -121,9 +121,9 @@ def main(argv: list[str] | None = None) -> int:
 
     torch.set_num_threads(args.threads)
     model = load_model(args.checkpoint)
-    run = torch.load(args.checkpoint, map_location="cpu", weights_only=False).get("args", {})
-    val_fraction = run.get("val_fraction", 0.0) if args.val_fraction is None else args.val_fraction
-    min_elo = run.get("min_elo", 0) if args.min_elo is None else args.min_elo
+    data = read_checkpoint(args.checkpoint)[1].get("data", {})
+    val_fraction = data.get("val_fraction", 0.0) if args.val_fraction is None else args.val_fraction
+    min_elo = data.get("min_elo", 0) if args.min_elo is None else args.min_elo
 
     sets = {}
     if val_fraction > 0:
@@ -140,7 +140,3 @@ def main(argv: list[str] | None = None) -> int:
     results = {name: evaluate(model, ps, args.positions, args.batch_size, args.seed) for name, ps in sets.items()}
     print(report(results))
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

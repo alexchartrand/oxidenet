@@ -1,0 +1,10 @@
+# Endgame self-play from zero with a tiny LoopNet (docs/results.md, step 1). Runs locally:
+#   uv run oxidenet train sandbox --config configs/sandbox/loopnet.yaml
+model:
+  name: loopnet
+
+selfplay:
+  act: lookahead
+
+targets:
+  value: max

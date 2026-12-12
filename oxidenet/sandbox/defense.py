@@ -2,7 +2,7 @@
 random attacker-to-move positions, each of the prior's top-K attacker moves is played, then the
 defender's replies are ranked by the prior and compared with the tablebase.
 
-    uv run python -m oxidenet.sandbox.defense runs/sandbox/<run>/gen-020.pt --lines 4
+    uv run oxidenet eval defense runs/sandbox/<run>/gen-020.pt --lines 4
 
 Reports, per endgame: how often the defender's best reply (longest mate, from the tablebase) is the
 prior's top 1, in its top 2 / 3 / 4, and the plies of mate the top-1 reply gives away on average
@@ -21,8 +21,8 @@ import numpy as np
 import torch
 
 from oxidenet._core import Tablebase
+from oxidenet.checkpoint import load_model, read_checkpoint
 from oxidenet.game import Game
-from oxidenet.models import build_model
 from oxidenet.thinking.expand import legal_slots, run_net
 
 from .positions import random_positions
@@ -81,8 +81,8 @@ def defender_stats(
     return out
 
 
-def main(argv: list[str] | None = None) -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def main(argv: list[str] | None = None, prog: str | None = None) -> None:
+    p = argparse.ArgumentParser(prog=prog, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("checkpoint", type=Path)
     p.add_argument("--tablebases", default="data/tablebases")
     p.add_argument("--endgames", default=None, help="default: the run's")
@@ -91,12 +91,10 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--device", default="cpu")
     args = p.parse_args(argv)
 
-    ckpt = torch.load(args.checkpoint, map_location=args.device, weights_only=False)
-    model = build_model(ckpt["args"]).to(args.device)
-    model.load_state_dict(ckpt["model"])
-    model.eval()
+    _, run = read_checkpoint(args.checkpoint)
+    model = load_model(args.checkpoint, args.device)
     tb = Tablebase(args.tablebases)
-    endgames = (args.endgames or ckpt["args"]["endgames"]).split(",")
+    endgames = args.endgames.split(",") if args.endgames else run["data"]["endgames"]
     rng = random.Random(12345)
     positions = [
         (eg, fen) for eg in endgames for fen, _ in random_positions(tb, eg, args.positions, rng, attacker_to_move=True)
@@ -110,7 +108,3 @@ def main(argv: list[str] | None = None) -> None:
         cells += [f"{stats[f'{eg}/best_in_top{k}']:.0%}" for k in TOPS]
         cells.append(f"{stats[f'{eg}/plies_lost_top1']:.1f}")
         print("| " + " | ".join(cells) + " |")
-
-
-if __name__ == "__main__":
-    main()
