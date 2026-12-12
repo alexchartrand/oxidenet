@@ -58,7 +58,12 @@ const DRAW: u8 = 0;
 const INVALID: u8 = 255;
 
 /// Non-king piece kinds, in slot order.
-const KINDS: [PieceKind; 4] = [PieceKind::Queen, PieceKind::Rook, PieceKind::Bishop, PieceKind::Knight];
+const KINDS: [PieceKind; 4] = [
+    PieceKind::Queen,
+    PieceKind::Rook,
+    PieceKind::Bishop,
+    PieceKind::Knight,
+];
 
 /// Material values used only to decide which side is the stronger one.
 const KIND_VALUES: [u32; 4] = [9, 5, 3, 3];
@@ -186,12 +191,19 @@ impl Material {
 
     /// Number of pieces, kings included.
     pub fn piece_count(&self) -> usize {
-        2 + self.counts.iter().flatten().map(|&c| c as usize).sum::<usize>()
+        2 + self
+            .counts
+            .iter()
+            .flatten()
+            .map(|&c| c as usize)
+            .sum::<usize>()
     }
 
     /// The same material with colors swapped.
     pub fn flipped(&self) -> Self {
-        Self { counts: [self.counts[1], self.counts[0]] }
+        Self {
+            counts: [self.counts[1], self.counts[0]],
+        }
     }
 
     /// Key used to order the two sides: material value, then counts.
@@ -208,7 +220,11 @@ impl Material {
 
     /// The orientation tables are stored in: stronger side as white.
     pub fn canonical(&self) -> Self {
-        if self.is_canonical() { *self } else { self.flipped() }
+        if self.is_canonical() {
+            *self
+        } else {
+            self.flipped()
+        }
     }
 
     /// No rook or queen and at most one minor piece: nobody can ever mate.
@@ -236,7 +252,14 @@ impl Material {
         }
         let mut out = Vec::new();
         for extra in 1..=max_pieces.min(MAX_PIECES).saturating_sub(2) {
-            extend(Material { counts: [[0; 4]; 2] }, 0, extra, &mut out);
+            extend(
+                Material {
+                    counts: [[0; 4]; 2],
+                },
+                0,
+                extra,
+                &mut out,
+            );
         }
         out
     }
@@ -342,7 +365,11 @@ fn locate(pieces: &[PieceSq], stm: Color) -> Location {
     }
     let mut material = Material { counts };
     let mut stm = stm;
-    let mut ps = [PieceSq { color: Color::White, kind: PieceKind::King, sq: 0 }; MAX_PIECES];
+    let mut ps = [PieceSq {
+        color: Color::White,
+        kind: PieceKind::King,
+        sq: 0,
+    }; MAX_PIECES];
     let n = pieces.len();
     ps[..n].copy_from_slice(pieces);
     if !material.is_canonical() {
@@ -359,7 +386,11 @@ fn locate(pieces: &[PieceSq], stm: Color) -> Location {
     for p in &ps[1..n] {
         index = index * 64 + sym[p.sq as usize] as usize;
     }
-    Location { material, stm, index }
+    Location {
+        material,
+        stm,
+        index,
+    }
 }
 
 /// Squares of each slot for `index` (white king already in the triangle).
@@ -375,21 +406,35 @@ fn decode(index: usize, n: usize) -> [u8; MAX_PIECES] {
 }
 
 fn pieces_of(board: &Board) -> Option<([PieceSq; MAX_PIECES], usize)> {
-    let mut ps = [PieceSq { color: Color::White, kind: PieceKind::King, sq: 0 }; MAX_PIECES];
+    let mut ps = [PieceSq {
+        color: Color::White,
+        kind: PieceKind::King,
+        sq: 0,
+    }; MAX_PIECES];
     let mut n = 0;
     for sq in board.occupied() {
         let piece = board.piece_at(sq).expect("occupied");
         if n == MAX_PIECES {
             return None;
         }
-        ps[n] = PieceSq { color: piece.color, kind: piece.kind, sq: sq.index() };
+        ps[n] = PieceSq {
+            color: piece.color,
+            kind: piece.kind,
+            sq: sq.index(),
+        };
         n += 1;
     }
     Some((ps, n))
 }
 
 fn state_for(stm: Color) -> State {
-    State { side_to_move: stm, castling: 0, ep_square: None, halfmove_clock: 0, fullmove_number: 1 }
+    State {
+        side_to_move: stm,
+        castling: 0,
+        ep_square: None,
+        halfmove_clock: 0,
+        fullmove_number: 1,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -461,7 +506,10 @@ impl Table {
         let sqs = decode(index, n);
         let mut board = Board::empty();
         for (&(color, kind), &sq) in slots[..n].iter().zip(&sqs) {
-            board.put(Piece { color, kind }, Square::new(sq).expect("decoded square"));
+            board.put(
+                Piece { color, kind },
+                Square::new(sq).expect("decoded square"),
+            );
         }
         Some((Game::from_parts(board, state_for(stm)), dtm))
     }
@@ -479,7 +527,12 @@ impl Table {
     }
 
     fn max_dtm(&self) -> u8 {
-        self.values.iter().flatten().filter(|&&v| v != INVALID && v != DRAW).max().map_or(0, |v| v - 1)
+        self.values
+            .iter()
+            .flatten()
+            .filter(|&&v| v != INVALID && v != DRAW)
+            .max()
+            .map_or(0, |v| v - 1)
     }
 
     /// File name the table is saved under, e.g. `KQvKR.dtm`.
@@ -510,9 +563,15 @@ impl Table {
         }
         let mut name = [0u8; NAME_LEN];
         r.read_exact(&mut name)?;
-        let name = std::str::from_utf8(&name).map_err(|_| bad("bad endgame name".into()))?.trim_end_matches('\0');
-        let material = Material::parse(name).ok_or_else(|| bad(format!("bad endgame name {name:?}")))?;
-        if material != material.canonical() || material.is_insufficient() || material.piece_count() > MAX_PIECES {
+        let name = std::str::from_utf8(&name)
+            .map_err(|_| bad("bad endgame name".into()))?
+            .trim_end_matches('\0');
+        let material =
+            Material::parse(name).ok_or_else(|| bad(format!("bad endgame name {name:?}")))?;
+        if material != material.canonical()
+            || material.is_insufficient()
+            || material.piece_count() > MAX_PIECES
+        {
             return Err(bad(format!("unsupported endgame {name:?}")));
         }
         let size = material.table_size();
@@ -596,7 +655,10 @@ impl Tablebase {
         if material.is_insufficient() || self.tables.contains_key(&material) {
             return;
         }
-        assert!(material.piece_count() <= MAX_PIECES, "{material}: more than {MAX_PIECES} pieces");
+        assert!(
+            material.piece_count() <= MAX_PIECES,
+            "{material}: more than {MAX_PIECES} pieces"
+        );
         for child in material.captures() {
             self.build(child);
         }
@@ -688,7 +750,11 @@ impl Tablebase {
             scored.push((mv, score));
         }
         let best = scored.iter().map(|&(_, s)| s).max();
-        Ok(scored.into_iter().filter(|&(_, s)| Some(s) == best).map(|(mv, _)| mv).collect())
+        Ok(scored
+            .into_iter()
+            .filter(|&(_, s)| Some(s) == best)
+            .map(|(mv, _)| mv)
+            .collect())
     }
 
     fn byte(&self, loc: Location) -> Option<u8> {
@@ -719,18 +785,26 @@ enum Step {
 impl<'a> Builder<'a> {
     fn new(tb: &'a Tablebase, material: Material) -> Self {
         let (slots, n) = material.slots();
-        Self { tb, material, slots, n }
+        Self {
+            tb,
+            material,
+            slots,
+            n,
+        }
     }
 
     fn run(self) -> Table {
         let size = self.material.table_size();
         let mut values = [vec![DRAW; size], vec![DRAW; size]];
         for stm in Color::ALL {
-            values[stm.index()].par_chunks_mut(CHUNK).enumerate().for_each(|(ci, chunk)| {
-                for (j, v) in chunk.iter_mut().enumerate() {
-                    *v = self.initial(ci * CHUNK + j, stm);
-                }
-            });
+            values[stm.index()]
+                .par_chunks_mut(CHUNK)
+                .enumerate()
+                .for_each(|(ci, chunk)| {
+                    for (j, v) in chunk.iter_mut().enumerate() {
+                        *v = self.initial(ci * CHUNK + j, stm);
+                    }
+                });
         }
 
         // A capture into a smaller table can still create a new value after a
@@ -747,7 +821,11 @@ impl<'a> Builder<'a> {
         let mut quiet = 0;
         let mut ply = 1usize;
         loop {
-            assert!(ply < INVALID as usize - 1, "{}: DTM does not fit in a byte", self.material);
+            assert!(
+                ply < INVALID as usize - 1,
+                "{}: DTM does not fit in a byte",
+                self.material
+            );
             let mut changed = 0;
             for stm in Color::ALL {
                 let [white, black] = &mut values;
@@ -779,13 +857,20 @@ impl<'a> Builder<'a> {
             }
             ply += 1;
         }
-        Table { material: self.material, values }
+        Table {
+            material: self.material,
+            values,
+        }
     }
 
     /// Board for slot `index`, or `None` if two pieces share a square.
     fn board(&self, index: usize) -> Option<([PieceSq; MAX_PIECES], Board)> {
         let sqs = decode(index, self.n);
-        let mut ps = [PieceSq { color: Color::White, kind: PieceKind::King, sq: 0 }; MAX_PIECES];
+        let mut ps = [PieceSq {
+            color: Color::White,
+            kind: PieceKind::King,
+            sq: 0,
+        }; MAX_PIECES];
         let mut board = Board::empty();
         for i in 0..self.n {
             let (color, kind) = self.slots[i];
@@ -794,14 +879,20 @@ impl<'a> Builder<'a> {
                 return None;
             }
             board.put(Piece { color, kind }, sq);
-            ps[i] = PieceSq { color, kind, sq: sqs[i] };
+            ps[i] = PieceSq {
+                color,
+                kind,
+                sq: sqs[i],
+            };
         }
         Some((ps, board))
     }
 
     /// Pass 0: invalid slots and checkmates.
     fn initial(&self, index: usize, stm: Color) -> u8 {
-        let Some((_, board)) = self.board(index) else { return INVALID };
+        let Some((_, board)) = self.board(index) else {
+            return INVALID;
+        };
         let them = stm.opposite();
         if MOVE_GEN.is_attacked(&board, board.king_square(them), stm) {
             return INVALID; // also covers adjacent kings
@@ -817,7 +908,9 @@ impl<'a> Builder<'a> {
 
     /// Pass `ply` for an unresolved slot.
     fn step(&self, index: usize, stm: Color, ply: usize, other: &[u8]) -> Step {
-        let Some((ps, board)) = self.board(index) else { return Step::Skip };
+        let Some((ps, board)) = self.board(index) else {
+            return Step::Skip;
+        };
         let mut list = MoveList::new();
         MOVE_GEN.legal_moves(&board, &state_for(stm), &mut list);
         if list.is_empty() {
@@ -840,13 +933,21 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        if win_pass { Step::Skip } else { Step::Set(target + 1) }
+        if win_pass {
+            Step::Skip
+        } else {
+            Step::Set(target + 1)
+        }
     }
 
     /// Byte of the position after `mv`.
     fn child(&self, ps: &[PieceSq; MAX_PIECES], stm: Color, mv: Move, other: &[u8]) -> u8 {
         let (from, to) = (mv.from().index(), mv.to().index());
-        let mut child = [PieceSq { color: Color::White, kind: PieceKind::King, sq: 0 }; MAX_PIECES];
+        let mut child = [PieceSq {
+            color: Color::White,
+            kind: PieceKind::King,
+            sq: 0,
+        }; MAX_PIECES];
         let mut n = 0;
         for p in &ps[..self.n] {
             if p.sq == to {
@@ -896,17 +997,27 @@ mod tests {
 
     /// Longest white-to-move mate, in moves.
     fn longest_mate(tb: &Tablebase, name: &str) -> u8 {
-        tb.table(mat(name)).unwrap().longest_win(Color::White).div_ceil(2)
+        tb.table(mat(name))
+            .unwrap()
+            .longest_win(Color::White)
+            .div_ceil(2)
     }
 
     #[test]
     fn symmetry_tables() {
         for &sq in &TRIANGLE {
-            assert_eq!(TO_TRIANGLE[sq as usize], 0, "triangle square {sq} must map to itself");
+            assert_eq!(
+                TO_TRIANGLE[sq as usize], 0,
+                "triangle square {sq} must map to itself"
+            );
         }
         for sq in 0..64u8 {
             let t = TO_TRIANGLE[sq as usize];
-            assert_ne!(TRIANGLE_INDEX[transform(t, sq) as usize], 255, "square {sq}");
+            assert_ne!(
+                TRIANGLE_INDEX[transform(t, sq) as usize],
+                255,
+                "square {sq}"
+            );
         }
         for t in 0..8 {
             let mut seen = [false; 64];
@@ -919,7 +1030,12 @@ mod tests {
 
     #[test]
     fn material_names() {
-        for (name, canon) in [("KQvKR", "KQvKR"), ("KRvKQ", "KQvKR"), ("KvKBN", "KBNvK"), ("KRRvK", "KRRvK")] {
+        for (name, canon) in [
+            ("KQvKR", "KQvKR"),
+            ("KRvKQ", "KQvKR"),
+            ("KvKBN", "KBNvK"),
+            ("KRRvK", "KRRvK"),
+        ] {
             let m = mat(name);
             assert_eq!(m.to_string(), name);
             assert_eq!(m.canonical().to_string(), canon);
@@ -930,8 +1046,15 @@ mod tests {
         assert!(mat("KvKN").is_insufficient());
         assert!(!mat("KBNvK").is_insufficient());
         assert_eq!(mat("KQvKR").piece_count(), 4);
-        let caps: Vec<String> = mat("KQvKR").captures().iter().map(|m| m.to_string()).collect();
-        assert_eq!(caps, ["KvKR", "KQvK"].map(|s| mat(s).canonical().to_string()));
+        let caps: Vec<String> = mat("KQvKR")
+            .captures()
+            .iter()
+            .map(|m| m.to_string())
+            .collect();
+        assert_eq!(
+            caps,
+            ["KvKR", "KQvK"].map(|s| mat(s).canonical().to_string())
+        );
     }
 
     #[test]
@@ -940,8 +1063,13 @@ mod tests {
         let (slots, n) = m.slots();
         for index in (0..m.table_size()).step_by(97) {
             let sqs = decode(index, n);
-            let ps: Vec<PieceSq> =
-                (0..n).map(|i| PieceSq { color: slots[i].0, kind: slots[i].1, sq: sqs[i] }).collect();
+            let ps: Vec<PieceSq> = (0..n)
+                .map(|i| PieceSq {
+                    color: slots[i].0,
+                    kind: slots[i].1,
+                    sq: sqs[i],
+                })
+                .collect();
             let loc = locate(&ps, Color::Black);
             assert_eq!((loc.material, loc.stm, loc.index), (m, Color::Black, index));
         }
@@ -951,18 +1079,36 @@ mod tests {
     fn spot_positions() {
         let tb = built(&["KQvK", "KRvK"]);
         // Checkmate and stalemate in the corner.
-        assert_eq!(probe(&tb, "k7/1Q6/1K6/8/8/8/8/8 b - - 0 1"), Some(Dtm::Loss(0)));
+        assert_eq!(
+            probe(&tb, "k7/1Q6/1K6/8/8/8/8/8 b - - 0 1"),
+            Some(Dtm::Loss(0))
+        );
         assert_eq!(probe(&tb, "k7/8/1Q6/8/8/8/8/7K b - - 0 1"), Some(Dtm::Draw));
         // Mate in one: Qh8#.
-        assert_eq!(probe(&tb, "k7/8/1K6/8/8/8/7Q/8 w - - 0 1"), Some(Dtm::Win(1)));
+        assert_eq!(
+            probe(&tb, "k7/8/1K6/8/8/8/7Q/8 w - - 0 1"),
+            Some(Dtm::Win(1))
+        );
         // Black takes the hanging rook: insufficient material, a draw.
-        assert_eq!(probe(&tb, "8/8/8/8/8/2k5/1R6/7K b - - 0 1"), Some(Dtm::Draw));
+        assert_eq!(
+            probe(&tb, "8/8/8/8/8/2k5/1R6/7K b - - 0 1"),
+            Some(Dtm::Draw)
+        );
         // Same position, white to move: the rook escapes and wins.
-        assert!(matches!(probe(&tb, "8/8/8/8/8/2k5/1R6/7K w - - 0 1"), Some(Dtm::Win(_))));
+        assert!(matches!(
+            probe(&tb, "8/8/8/8/8/2k5/1R6/7K w - - 0 1"),
+            Some(Dtm::Win(_))
+        ));
         // Colors swapped: black has the queen.
-        assert_eq!(probe(&tb, "K7/1q6/1k6/8/8/8/8/8 w - - 0 1"), Some(Dtm::Loss(0)));
+        assert_eq!(
+            probe(&tb, "K7/1q6/1k6/8/8/8/8/8 w - - 0 1"),
+            Some(Dtm::Loss(0))
+        );
         // Insufficient material needs no table; pawns aren't covered.
-        assert_eq!(probe(&tb, "8/8/8/4k3/8/8/2B5/4K3 w - - 0 1"), Some(Dtm::Draw));
+        assert_eq!(
+            probe(&tb, "8/8/8/4k3/8/8/2B5/4K3 w - - 0 1"),
+            Some(Dtm::Draw)
+        );
         assert_eq!(probe(&tb, "8/8/8/4k3/8/8/2P5/4K3 w - - 0 1"), None);
         // Illegal: side not to move in check.
         assert_eq!(probe(&tb, "k7/8/1K6/8/8/8/8/Q7 w - - 0 1"), None);
@@ -997,27 +1143,43 @@ mod tests {
                 }
                 let mut list = MoveList::new();
                 MOVE_GEN.legal_moves(&board, &state_for(stm), &mut list);
-                let children: Vec<Dtm> =
-                    list.iter().map(|&mv| Dtm::from_byte(b.child(&ps, stm, mv, other)).unwrap()).collect();
+                let children: Vec<Dtm> = list
+                    .iter()
+                    .map(|&mv| Dtm::from_byte(b.child(&ps, stm, mv, other)).unwrap())
+                    .collect();
                 let expected = if children.is_empty() {
                     if MOVE_GEN.is_attacked(&board, board.king_square(stm), stm.opposite()) {
                         Dtm::Loss(0)
                     } else {
                         Dtm::Draw
                     }
-                } else if let Some(p) = children.iter().filter_map(|c| match c {
-                    Dtm::Loss(p) => Some(*p),
-                    _ => None,
-                }).min()
+                } else if let Some(p) = children
+                    .iter()
+                    .filter_map(|c| match c {
+                        Dtm::Loss(p) => Some(*p),
+                        _ => None,
+                    })
+                    .min()
                 {
                     Dtm::Win(p + 1)
                 } else if children.iter().all(|c| matches!(c, Dtm::Win(_))) {
-                    let p = children.iter().map(|c| match c { Dtm::Win(p) => *p, _ => 0 }).max().unwrap();
+                    let p = children
+                        .iter()
+                        .map(|c| match c {
+                            Dtm::Win(p) => *p,
+                            _ => 0,
+                        })
+                        .max()
+                        .unwrap();
                     Dtm::Loss(p + 1)
                 } else {
                     Dtm::Draw
                 };
-                assert_eq!(Dtm::from_byte(v), Some(expected), "{name} {stm:?} index {index}\n{board}");
+                assert_eq!(
+                    Dtm::from_byte(v),
+                    Some(expected),
+                    "{name} {stm:?} index {index}\n{board}"
+                );
             }
         }
     }
@@ -1052,8 +1214,14 @@ mod tests {
         // 2 three-piece, then 10 pairs on one side and 10 split between the
         // sides (two minors aren't "insufficient": helpmates exist).
         assert_eq!(four.len(), 2 + 10 + 10);
-        assert!(four.iter().all(|m| m.is_canonical() && !m.is_insufficient()));
-        assert!(four.windows(2).all(|w| w[0].piece_count() <= w[1].piece_count()));
+        assert!(
+            four.iter()
+                .all(|m| m.is_canonical() && !m.is_insufficient())
+        );
+        assert!(
+            four.windows(2)
+                .all(|w| w[0].piece_count() <= w[1].piece_count())
+        );
         for name in ["KQvKR", "KRRvK", "KBNvK", "KNNvK", "KBvKN"] {
             assert!(four.contains(&mat(name).canonical()), "{name}");
         }
@@ -1071,7 +1239,10 @@ mod tests {
         assert_eq!(loaded.material(), table.material());
         assert_eq!(loaded.values, table.values);
 
-        assert!(Table::read_from(&bytes[..bytes.len() - 1]).is_err(), "truncated");
+        assert!(
+            Table::read_from(&bytes[..bytes.len() - 1]).is_err(),
+            "truncated"
+        );
         let mut extra = bytes.clone();
         extra.push(0);
         assert!(Table::read_from(&extra[..]).is_err(), "trailing data");
@@ -1092,13 +1263,25 @@ mod tests {
     #[test]
     fn probe_errors() {
         let tb = built(&["KQvK"]);
-        let err = |fen: &str| tb.try_probe_game(&Game::from_fen(fen).unwrap()).unwrap_err();
+        let err = |fen: &str| {
+            tb.try_probe_game(&Game::from_fen(fen).unwrap())
+                .unwrap_err()
+        };
         assert_eq!(err("8/8/8/4k3/8/8/2P5/4K3 w - - 0 1"), ProbeError::Pawns);
-        assert_eq!(err("8/8/8/4k3/8/8/2R5/4K3 w - - 0 1"), ProbeError::Missing(mat("KRvK")));
+        assert_eq!(
+            err("8/8/8/4k3/8/8/2R5/4K3 w - - 0 1"),
+            ProbeError::Missing(mat("KRvK"))
+        );
         assert_eq!(err("k7/8/1K6/8/8/8/8/Q7 w - - 0 1"), ProbeError::Illegal);
-        assert_eq!(err("8/8/8/4k3/8/8/1QRB4/4K3 w - - 0 1"), ProbeError::TooManyPieces);
+        assert_eq!(
+            err("8/8/8/4k3/8/8/1QRB4/4K3 w - - 0 1"),
+            ProbeError::TooManyPieces
+        );
         let game = Game::from_fen("8/8/8/8/8/2k5/1Q6/r6K w - - 0 1").unwrap();
-        assert_eq!(tb.try_best_moves(&game).unwrap_err(), ProbeError::Missing(mat("KQvKR")));
+        assert_eq!(
+            tb.try_best_moves(&game).unwrap_err(),
+            ProbeError::Missing(mat("KQvKR"))
+        );
     }
 
     // Four-piece tables take a while; run with
@@ -1118,6 +1301,9 @@ mod tests {
         assert_eq!(longest_mate(&tb, "KQvKR"), 35);
         // Black takes the undefended queen and wins with the rook (KRvK
         // probed with colors swapped).
-        assert!(matches!(probe(&tb, "7K/8/8/8/8/2k5/1Q6/r7 b - - 0 1"), Some(Dtm::Win(_))));
+        assert!(matches!(
+            probe(&tb, "7K/8/8/8/8/2k5/1Q6/r7 b - - 0 1"),
+            Some(Dtm::Win(_))
+        ));
     }
 }

@@ -39,7 +39,9 @@ def defender_stats(
 ) -> dict[str, float]:
     """The stats above over (endgame, FEN) attacker-to-move roots, overall and per endgame."""
     roots = [Game(fen) for _, fen in positions]
-    root_logits, _ = run_net(model, np.stack([g.encode() for g in roots]), np.stack([legal_slots(g) for g in roots]), device)
+    root_logits, _ = run_net(
+        model, np.stack([g.encode() for g in roots]), np.stack([legal_slots(g) for g in roots]), device
+    )
     nodes: list[tuple[str, Game]] = []
     for (eg, _), game, logits in zip(positions, roots, root_logits):
         moves = game.legal_moves()
@@ -48,7 +50,9 @@ def defender_stats(
             child.make_move(moves[m])
             if child.legal_moves() and not child.is_checkmate():
                 nodes.append((eg, child))
-    logits, _ = run_net(model, np.stack([g.encode() for _, g in nodes]), np.stack([legal_slots(g) for _, g in nodes]), device)
+    logits, _ = run_net(
+        model, np.stack([g.encode() for _, g in nodes]), np.stack([legal_slots(g) for _, g in nodes]), device
+    )
 
     rows: dict[str, list[tuple[int, int]]] = defaultdict(list)  # (rank of the best reply, plies lost by top 1)
     for (eg, node), row in zip(nodes, logits):

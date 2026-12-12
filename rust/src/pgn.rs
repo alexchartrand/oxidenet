@@ -14,7 +14,10 @@ use crate::types::{PieceKind, Square};
 pub enum PgnError {
     BadFen(FenError),
     /// The SAN token at this ply (0-based) is malformed, illegal or ambiguous.
-    BadMove { ply: usize, san: String },
+    BadMove {
+        ply: usize,
+        san: String,
+    },
     UnclosedComment,
 }
 
@@ -62,7 +65,10 @@ pub struct PgnGame {
 
 impl PgnGame {
     pub fn tag(&self, key: &str) -> Option<&str> {
-        self.tags.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+        self.tags
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
     }
 
     /// The starting position of the game.
@@ -91,7 +97,10 @@ pub fn parse_game(text: &str) -> Result<PgnGame, PgnError> {
         }
     }
 
-    let start_fen = tags.iter().find(|(k, _)| k == "FEN").map(|(_, v)| v.clone());
+    let start_fen = tags
+        .iter()
+        .find(|(k, _)| k == "FEN")
+        .map(|(_, v)| v.clone());
     let mut game = match &start_fen {
         Some(fen) => Game::from_fen(fen).map_err(PgnError::BadFen)?,
         None => Game::new(),
@@ -111,15 +120,22 @@ pub fn parse_game(text: &str) -> Result<PgnGame, PgnError> {
                 break;
             }
             san => {
-                let mv = parse_san(&game, san)
-                    .ok_or_else(|| PgnError::BadMove { ply: moves.len(), san: san.to_string() })?;
+                let mv = parse_san(&game, san).ok_or_else(|| PgnError::BadMove {
+                    ply: moves.len(),
+                    san: san.to_string(),
+                })?;
                 game.make_move(mv);
                 moves.push(mv);
             }
         }
     }
 
-    Ok(PgnGame { tags, start_fen, moves, outcome })
+    Ok(PgnGame {
+        tags,
+        start_fen,
+        moves,
+        outcome,
+    })
 }
 
 /// `[Key "Value"]` -> `(Key, Value)`, unescaping `\"` and `\\`.
@@ -193,8 +209,14 @@ fn push_word<'a>(word: &'a str, tokens: &mut Vec<&'a str>) {
         tokens.push(word);
         return;
     }
-    let digits = word.find(|c: char| !c.is_ascii_digit()).unwrap_or(word.len());
-    let after_number = if digits > 0 { word[digits..].trim_start_matches('.') } else { word };
+    let digits = word
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(word.len());
+    let after_number = if digits > 0 {
+        word[digits..].trim_start_matches('.')
+    } else {
+        word
+    };
     if !after_number.is_empty() {
         tokens.push(after_number);
     }
@@ -320,6 +342,12 @@ mod tests {
     #[test]
     fn illegal_move_reports_ply() {
         let err = parse_game("1. e4 e5 2. Ke3 *").unwrap_err();
-        assert_eq!(err, PgnError::BadMove { ply: 2, san: "Ke3".into() });
+        assert_eq!(
+            err,
+            PgnError::BadMove {
+                ply: 2,
+                san: "Ke3".into()
+            }
+        );
     }
 }

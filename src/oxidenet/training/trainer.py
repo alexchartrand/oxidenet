@@ -233,9 +233,7 @@ class Trainer:
 
     def train_step(self, batch: dict[str, torch.Tensor]) -> Losses:
         cfg = self.config
-        losses = compute_losses(
-            self.model, batch, self.device, cfg.value_weight, self.amp, cfg.moves_left_weight
-        )
+        losses = compute_losses(self.model, batch, self.device, cfg.value_weight, self.amp, cfg.moves_left_weight)
         self.optimizer.zero_grad(set_to_none=True)
         # The scaler is a pass-through when amp is off.
         self.scaler.scale(losses.total).backward()

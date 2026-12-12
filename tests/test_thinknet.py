@@ -119,8 +119,9 @@ def test_think_and_selfplay_samples() -> None:
     tb.build("KQvK")
     rng = random.Random(0)
     starts = [("KQvK", f) for f, _ in random_positions(tb, "KQvK", 3, rng)] + [("KQvK", MATE_IN_ONE)]
-    trajs = play_games(model, starts, gamma=GAMMA, act="thinker", temperature=1.0, max_plies=6, rng=rng,
-                       think=(2, 2), budget=(4, 3))
+    trajs = play_games(
+        model, starts, gamma=GAMMA, act="thinker", temperature=1.0, max_plies=6, rng=rng, think=(2, 2), budget=(4, 3)
+    )
     samples = make_samples(trajs, gamma=GAMMA, value_target="max")
     n = sum(len(t.positions) for t in trajs)
     assert samples.line_planes.shape == (n, 2, 2, 18, 8, 1) and samples.line_move.shape == (n, 2)
@@ -145,18 +146,57 @@ def test_think_and_selfplay_samples() -> None:
 
 @pytest.mark.parametrize(
     "extra",
-    [["--final-target", "mix"], ["--final-target", "backup", "--value-target", "backup", "--branch", "2", "--wide", "--branch-backup", "mean"]],
+    [
+        ["--final-target", "mix"],
+        ["--final-target", "backup", "--value-target", "backup", "--branch", "2", "--wide", "--branch-backup", "mean"],
+    ],
 )
 def test_main_thinknet_generation_and_ablation(tmp_path, extra: list[str]) -> None:
     tables = Path("output/tablebases")
     if not (tables / "KQvK.dtm").exists():
         pytest.skip("no tablebases in output/tablebases (rust/tools/dtm-build)")
     main(
-        ["--tablebases", str(tables), "--endgames", "KQvK", "--out", str(tmp_path), "--generations", "1",
-         "--games", "3", "--max-plies", "6", "--train-steps", "2", "--batch-size", "4", "--dim", "16",
-         "--heads", "2", "--enc-layers", "1", "--reader-layers", "1", "--model", "thinknet", "--act", "thinker",
-         "--lines", "2", "--line-depth", "2", "--eval-value", "3", "--eval-mate", "2", "--eval-max-plies", "4",
-         *extra]
+        [
+            "--tablebases",
+            str(tables),
+            "--endgames",
+            "KQvK",
+            "--out",
+            str(tmp_path),
+            "--generations",
+            "1",
+            "--games",
+            "3",
+            "--max-plies",
+            "6",
+            "--train-steps",
+            "2",
+            "--batch-size",
+            "4",
+            "--dim",
+            "16",
+            "--heads",
+            "2",
+            "--enc-layers",
+            "1",
+            "--reader-layers",
+            "1",
+            "--model",
+            "thinknet",
+            "--act",
+            "thinker",
+            "--lines",
+            "2",
+            "--line-depth",
+            "2",
+            "--eval-value",
+            "3",
+            "--eval-mate",
+            "2",
+            "--eval-max-plies",
+            "4",
+            *extra,
+        ]
     )
     row = json.loads((tmp_path / "metrics.jsonl").read_text())
     assert "thinker/mate_rate" in row and "thinker_nomem/mate_rate" in row and "loss_final_policy" in row
@@ -166,8 +206,25 @@ def test_main_thinknet_generation_and_ablation(tmp_path, extra: list[str]) -> No
     from oxidenet.sandbox.ablation import main as ablate
 
     out = tmp_path / "ablation.jsonl"
-    ablate([str(tmp_path / "gen-001.pt"), "--tablebases", str(tables), "--depths", "0,2", "--mate-in", "1",
-            "--positions", "2", "--mate-positions", "2", "--max-plies", "4", "--out", str(out)])
+    ablate(
+        [
+            str(tmp_path / "gen-001.pt"),
+            "--tablebases",
+            str(tables),
+            "--depths",
+            "0,2",
+            "--mate-in",
+            "1",
+            "--positions",
+            "2",
+            "--mate-positions",
+            "2",
+            "--max-plies",
+            "4",
+            "--out",
+            str(out),
+        ]
+    )
     rows = [json.loads(line) for line in out.read_text().splitlines()]
     assert len(rows) == 1 + 3 * 2 and "mate_in_1" in rows[0]
 
@@ -236,7 +293,9 @@ def test_reader_children_and_old_checkpoints() -> None:
         model.load_state_dict({k: v for k, v in state.items() if not k.startswith("mem_line.")})
     with torch.no_grad():
         _, _, _, before_v = model.read(x, legal, wide)
-        _, _, _, narrow_v = model.read(x, legal, type(wide)(*(getattr(wide, f) for f in ("planes", "root_move", "valid", "result", "value")), 2))
+        _, _, _, narrow_v = model.read(
+            x, legal, type(wide)(*(getattr(wide, f) for f in ("planes", "root_move", "valid", "result", "value")), 2)
+        )
         torch.testing.assert_close(before_v, narrow_v)  # zero-initialised: no effect until trained
         torch.nn.init.normal_(model.child_value.weight)
         torch.nn.init.normal_(model.mem_branch.weight)
@@ -251,8 +310,9 @@ def test_selfplay_branch_wide_backup() -> None:
     tb.build("KQvK")
     rng = random.Random(0)
     starts = [("KQvK", f) for f, _ in random_positions(tb, "KQvK", 3, rng)] + [("KQvK", MATE_IN_ONE)]
-    trajs = play_games(model, starts, gamma=GAMMA, act="thinker", max_plies=5, rng=rng, think=(2, 3), branch=2,
-                       wide=True)
+    trajs = play_games(
+        model, starts, gamma=GAMMA, act="thinker", max_plies=5, rng=rng, think=(2, 3), branch=2, wide=True
+    )
     samples = make_samples(trajs, gamma=GAMMA, value_target="backup")
     n = sum(len(t.positions) for t in trajs)
     assert samples.line_move.shape == (n, 4) and samples.child_value.shape == (n, MAX_MOVES)

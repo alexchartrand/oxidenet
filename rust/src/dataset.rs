@@ -162,8 +162,16 @@ impl PositionSet {
                 starts.push(starts.last().unwrap() + h.plies as u64);
             }
         }
-        let mated = games.par_iter().map(|&i| ends_in_mate(&file, i as usize)).collect::<io::Result<_>>()?;
-        Ok(Self { file, games, starts, mated })
+        let mated = games
+            .par_iter()
+            .map(|&i| ends_in_mate(&file, i as usize))
+            .collect::<io::Result<_>>()?;
+        Ok(Self {
+            file,
+            games,
+            starts,
+            mated,
+        })
     }
 
     /// Number of positions.
@@ -188,7 +196,11 @@ impl PositionSet {
 
     /// (kept game index, ply) of position `pos`. Panics if `pos >= len()`.
     fn locate_kept(&self, pos: u64) -> (usize, usize) {
-        assert!(pos < self.len(), "position {pos} out of range ({} positions)", self.len());
+        assert!(
+            pos < self.len(),
+            "position {pos} out of range ({} positions)",
+            self.len()
+        );
         // Last k with starts[k] <= pos.
         let k = self.starts.partition_point(|&s| s <= pos) - 1;
         (k, (pos - self.starts[k]) as usize)
@@ -203,7 +215,12 @@ impl PositionSet {
 
     /// Writes position `pos` into `planes` (`ENCODED_LEN` bytes) and its legal-move
     /// mask into `legal` (`POLICY_SIZE` entries), and returns its labels.
-    pub fn sample_into(&self, pos: u64, planes: &mut [u8], legal: &mut [bool]) -> io::Result<Labels> {
+    pub fn sample_into(
+        &self,
+        pos: u64,
+        planes: &mut [u8],
+        legal: &mut [bool],
+    ) -> io::Result<Labels> {
         let (k, ply) = self.locate_kept(pos);
         let record = self.file.record(self.games[k] as usize)?;
         let (game, mv) = record.position(ply)?;
@@ -220,7 +237,11 @@ impl PositionSet {
             (Outcome::WhiteWins, Color::Black) | (Outcome::BlackWins, Color::White) => -1,
             (Outcome::Draw | Outcome::Unknown, _) => 0,
         };
-        let mate_plies = if self.mated[k] { (h.plies - ply) as u16 } else { 0 };
+        let mate_plies = if self.mated[k] {
+            (h.plies - ply) as u16
+        } else {
+            0
+        };
         Ok(Labels {
             turn: u8::from(stm == Color::White),
             policy: policy_index(mv, stm) as u16,
@@ -307,7 +328,10 @@ mod tests {
     #[test]
     fn policy_indices_are_distinct_and_in_range() {
         let mut seen = std::collections::HashSet::new();
-        for fen in ["1n2k3/P7/8/8/8/8/8/4K3 w - - 0 1", "4k3/8/8/8/8/8/6p1/4K2R b - - 0 1"] {
+        for fen in [
+            "1n2k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+            "4k3/8/8/8/8/8/6p1/4K2R b - - 0 1",
+        ] {
             let game = Game::from_fen(fen).unwrap();
             for mv in game.legal_moves().iter() {
                 let i = policy_index(*mv, game.side_to_move());
@@ -319,7 +343,11 @@ mod tests {
 
     #[test]
     fn game_at_keeps_the_history() {
-        let set = PositionSet::new(file(&[("1. Nf3 Nf6 2. Ng1 Ng8 3. e4 1-0", 1500)]), Filter::default()).unwrap();
+        let set = PositionSet::new(
+            file(&[("1. Nf3 Nf6 2. Ng1 Ng8 3. e4 1-0", 1500)]),
+            Filter::default(),
+        )
+        .unwrap();
         let (game, mv) = set.game_at(4).unwrap();
         assert_eq!(game.ply(), 4);
         assert_eq!(mv.to_string(), "e2e4");
@@ -330,8 +358,16 @@ mod tests {
     #[test]
     fn numbering_and_labels() {
         let set = PositionSet::new(
-            file(&[("1. f3 e5 2. g4 Qh4# 0-1", 1500), ("1. e4 *", 1500), ("1. d4 d5 1/2-1/2", 1000)]),
-            Filter { min_elo: 1200, require_result: true, ..Filter::default() },
+            file(&[
+                ("1. f3 e5 2. g4 Qh4# 0-1", 1500),
+                ("1. e4 *", 1500),
+                ("1. d4 d5 1/2-1/2", 1000),
+            ]),
+            Filter {
+                min_elo: 1200,
+                require_result: true,
+                ..Filter::default()
+            },
         )
         .unwrap();
         assert_eq!((set.num_games(), set.len()), (1, 4));
@@ -340,7 +376,8 @@ mod tests {
         let mut planes = vec![0; 4 * ENCODED_LEN];
         let mut legal = vec![false; 4 * POLICY_SIZE];
         let mut labels = vec![Labels::default(); 4];
-        set.sample_batch(&[3, 0, 1, 2], &mut planes, &mut legal, &mut labels).unwrap();
+        set.sample_batch(&[3, 0, 1, 2], &mut planes, &mut legal, &mut labels)
+            .unwrap();
         let start = Game::new();
         let first = Labels {
             turn: 1,
@@ -363,7 +400,10 @@ mod tests {
             mate_plies: 1,
         };
         assert_eq!(labels[0], last);
-        assert_eq!(&planes[ENCODED_LEN..2 * ENCODED_LEN], crate::encode::encode(&start));
+        assert_eq!(
+            &planes[ENCODED_LEN..2 * ENCODED_LEN],
+            crate::encode::encode(&start)
+        );
 
         // Masks: 20 legal moves at the start, and the move played is always among them.
         let masks: Vec<&[bool]> = legal.chunks_exact(POLICY_SIZE).collect();
@@ -378,7 +418,7 @@ mod tests {
         let set = PositionSet::new(
             file(&[
                 ("1. f3 e5 2. g4 Qh4# 0-1", 0),
-                ("1. f3 e5 2. g4 Qf6 0-1", 0), // resigned, not mated
+                ("1. f3 e5 2. g4 Qf6 0-1", 0),  // resigned, not mated
                 ("1. f3 e5 2. g4 Qh4# 1-0", 0), // result contradicts the mate
                 ("1. d4 d5 1/2-1/2", 0),
             ]),
@@ -390,7 +430,8 @@ mod tests {
         let mut legal = vec![false; n * POLICY_SIZE];
         let mut labels = vec![Labels::default(); n];
         let all: Vec<u64> = (0..set.len()).collect();
-        set.sample_batch(&all, &mut planes, &mut legal, &mut labels).unwrap();
+        set.sample_batch(&all, &mut planes, &mut legal, &mut labels)
+            .unwrap();
         let mate_plies: Vec<u16> = labels.iter().map(|l| l.mate_plies).collect();
         assert_eq!(mate_plies, [4, 3, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     }
@@ -400,9 +441,13 @@ mod tests {
         let game = Game::from_fen("4k3/8/8/8/8/8/6p1/4K2R b - - 0 1").unwrap();
         let mut mask = vec![false; POLICY_SIZE];
         legal_mask_into(&game, &mut mask);
-        let expected: std::collections::BTreeSet<usize> =
-            game.legal_moves().iter().map(|&m| policy_index(m, Color::Black)).collect();
-        let got: std::collections::BTreeSet<usize> = (0..POLICY_SIZE).filter(|&i| mask[i]).collect();
+        let expected: std::collections::BTreeSet<usize> = game
+            .legal_moves()
+            .iter()
+            .map(|&m| policy_index(m, Color::Black))
+            .collect();
+        let got: std::collections::BTreeSet<usize> =
+            (0..POLICY_SIZE).filter(|&i| mask[i]).collect();
         assert_eq!(got, expected);
     }
 
@@ -410,12 +455,27 @@ mod tests {
     fn train_and_validation_partition_the_games() {
         let pgns: Vec<(&str, u16)> = (0..200).map(|_| ("1. e4 e5 1-0", 0)).collect();
         let count = |split, val_fraction| {
-            PositionSet::new(file(&pgns), Filter { split, val_fraction, ..Filter::default() }).unwrap().num_games()
+            PositionSet::new(
+                file(&pgns),
+                Filter {
+                    split,
+                    val_fraction,
+                    ..Filter::default()
+                },
+            )
+            .unwrap()
+            .num_games()
         };
         let (train, val) = (count(Split::Train, 0.25), count(Split::Validation, 0.25));
         assert_eq!(train + val, 200);
-        assert!((30..70).contains(&val), "{val} of 200 games held out at 25%");
-        assert_eq!((count(Split::Train, 0.0), count(Split::Validation, 1.0)), (200, 200));
+        assert!(
+            (30..70).contains(&val),
+            "{val} of 200 games held out at 25%"
+        );
+        assert_eq!(
+            (count(Split::Train, 0.0), count(Split::Validation, 1.0)),
+            (200, 200)
+        );
     }
 
     #[test]
@@ -423,6 +483,9 @@ mod tests {
         let set = PositionSet::new(file(&[("1. e4 *", 0)]), Filter::default()).unwrap();
         let mut planes = vec![0; ENCODED_LEN];
         let mut legal = vec![false; POLICY_SIZE];
-        assert_eq!(set.sample_into(0, &mut planes, &mut legal).unwrap().value, 0);
+        assert_eq!(
+            set.sample_into(0, &mut planes, &mut legal).unwrap().value,
+            0
+        );
     }
 }

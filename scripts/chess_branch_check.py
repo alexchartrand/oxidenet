@@ -44,7 +44,10 @@ import numpy as np
 
 K, D, BMAX = 4, 4, 4
 GOOD = 0.05  # a reply within this expected score of the best counts as good
-ADAPTIVE = {"ratio": lambda p: int(np.sum(p[:BMAX] >= 0.25 * p[0])), "mass": lambda p: int(min(BMAX, np.searchsorted(np.cumsum(p), 0.8) + 1))}
+ADAPTIVE = {
+    "ratio": lambda p: int(np.sum(p[:BMAX] >= 0.25 * p[0])),
+    "mass": lambda p: int(min(BMAX, np.searchsorted(np.cumsum(p), 0.8) + 1)),
+}
 
 
 def bucket(e: float) -> str:
@@ -84,7 +87,9 @@ def _sf_root(job: tuple) -> dict:
         scores = {i["pv"][0].uci(): _e(i, child) for i in infos if "pv" in i}  # the replier's POV
         for r in replies:
             if r not in scores:
-                info = _engine.analyse(child, chess.engine.Limit(nodes=nodes["reply"]), root_moves=[chess.Move.from_uci(r)])
+                info = _engine.analyse(
+                    child, chess.engine.Limit(nodes=nodes["reply"]), root_moves=[chess.Move.from_uci(r)]
+                )
                 scores[r] = _e(info, child)
         best = max(scores.values())
         out["children"][move] = {
@@ -139,7 +144,6 @@ def main() -> None:
     p.add_argument("--out", type=Path, default=None)
     args = p.parse_args()
 
-
     from oxidenet.game import Game
     from oxidenet.sandbox.actor import expand, legal_slots, run_net, terminal_value
     from oxidenet.uci import load_model
@@ -154,7 +158,9 @@ def main() -> None:
     exps = []
     for s in range(0, len(games), 256):
         exps += expand(model, games[s : s + 256], 1.0, 2, args.device)
-    root_logits, _ = run_net(model, np.stack([g.encode() for g in games]), np.stack([legal_slots(g) for g in games]), args.device)
+    root_logits, _ = run_net(
+        model, np.stack([g.encode() for g in games]), np.stack([legal_slots(g) for g in games]), args.device
+    )
     plan = []  # per root: [(root move index, move, reply ucis by prior rank, reply probs)]
     for g, (game, e) in enumerate(zip(games, exps)):
         order = np.argsort(-root_logits[g][: len(e.moves)], kind="stable")[:K]
@@ -206,7 +212,10 @@ def main() -> None:
             if not live:
                 break
             logits, values = run_net(
-                model, np.stack([lines[i][3].encode() for i in live]), np.stack([legal_slots(lines[i][3]) for i in live]), args.device
+                model,
+                np.stack([lines[i][3].encode() for i in live]),
+                np.stack([legal_slots(lines[i][3]) for i in live]),
+                args.device,
             )
             nxt = []
             for row, i in enumerate(live):
@@ -221,7 +230,10 @@ def main() -> None:
             live = nxt
         if live:
             _, values = run_net(
-                model, np.stack([lines[i][3].encode() for i in live]), np.stack([legal_slots(lines[i][3]) for i in live]), args.device
+                model,
+                np.stack([lines[i][3].encode() for i in live]),
+                np.stack([legal_slots(lines[i][3]) for i in live]),
+                args.device,
             )
             end[live] = values
         ends: dict[tuple[int, int], dict] = {}
@@ -242,7 +254,13 @@ def main() -> None:
                         q[m], nb = br["sf"], 1
                     elif v.startswith(("mean", "gap")):
                         pr = np.array(prob)
-                        nb = len(replies) if v in ("mean4", "gap0.1", "gap0.2") else 2 if v == "mean2" else ADAPTIVE["mass"](pr)
+                        nb = (
+                            len(replies)
+                            if v in ("mean4", "gap0.1", "gap0.2")
+                            else 2
+                            if v == "mean2"
+                            else ADAPTIVE["mass"](pr)
+                        )
                         nb = min(nb, len(replies))
                         vals = np.array([br[b] for b in range(nb)])
                         if v.startswith("mean"):
@@ -265,9 +283,18 @@ def main() -> None:
             k = {mv: -c["E"] for mv, c in s["children"].items()}
             k[s["best"]] = s["E"]
             known.append(k)
-        extra = sorted({(g, res[v]["argmax"][g]) for v in variants for g in range(len(fens)) if res[v]["argmax"][g] not in known[g]})
+        extra = sorted(
+            {
+                (g, res[v]["argmax"][g])
+                for v in variants
+                for g in range(len(fens))
+                if res[v]["argmax"][g] not in known[g]
+            }
+        )
         print(f"{len(extra)} extra argmax searches", flush=True)
-        for g, mv, val in pool.imap_unordered(_sf_move, [(g, fens[g], mv, args.reply_nodes) for g, mv in extra], chunksize=8):
+        for g, mv, val in pool.imap_unordered(
+            _sf_move, [(g, fens[g], mv, args.reply_nodes) for g, mv in extra], chunksize=8
+        ):
             known[g][mv] = val
 
     # Part 1: replies.
@@ -289,8 +316,11 @@ def main() -> None:
     for key, rows in rep_rows.items():
         rank = np.array([r[0] for r in rows])
         reg = np.array([r[1] for r in rows])  # (n, BMAX) regret of the best among the prior's top b
-        o = {"n": len(rows), "good_replies_mean": float(np.mean([r[2] for r in rows])),
-             "single_good_reply": float(np.mean([r[2] == 1 for r in rows]))}
+        o = {
+            "n": len(rows),
+            "good_replies_mean": float(np.mean([r[2] for r in rows])),
+            "single_good_reply": float(np.mean([r[2] == 1 for r in rows])),
+        }
         for b in range(1, BMAX + 1):
             o[f"best_in_top{b}"] = float(np.mean(rank <= b))
             o[f"regret_top{b}"] = float(reg[:, b - 1].mean())
@@ -298,7 +328,11 @@ def main() -> None:
             o[f"good_top{b}"] = float(np.mean(reg[:, b - 1] <= GOOD))
         for k in ADAPTIVE:
             a = np.array([r[3][k] for r in rows])
-            o[f"regret_{k}"], o[f"bad_{k}"], o[f"good_{k}"] = float(a.mean()), float(np.mean(a > 0.2)), float(np.mean(a <= GOOD))
+            o[f"regret_{k}"], o[f"bad_{k}"], o[f"good_{k}"] = (
+                float(a.mean()),
+                float(np.mean(a > 0.2)),
+                float(np.mean(a <= GOOD)),
+            )
             o[f"branches_{k}"] = float(np.mean([r[4][k] for r in rows]))
         out["replies"][key] = o
 
@@ -329,9 +363,23 @@ def main() -> None:
             out["targets"][f"{v} all"]["q_minus_ref"] = float(np.mean(res[v]["bias_q"]))
 
     out["raw"] = [
-        {"fen": fens[g], "E": float(Eroot[g]), "known": known[g], "q1": {mv: float(-cv) for mv, cv in zip(exps[g].moves, exps[g].child_values)},
-         "lines": [{"move": mv, "replies": rep, "prob": prob, "ends": ends.get((g, m)), "sf_reply": sf[g]["children"].get(mv, {}).get("best"),
-                    "reply_scores": sf[g]["children"].get(mv, {}).get("scores")} for m, mv, rep, prob in rows]}
+        {
+            "fen": fens[g],
+            "E": float(Eroot[g]),
+            "known": known[g],
+            "q1": {mv: float(-cv) for mv, cv in zip(exps[g].moves, exps[g].child_values)},
+            "lines": [
+                {
+                    "move": mv,
+                    "replies": rep,
+                    "prob": prob,
+                    "ends": ends.get((g, m)),
+                    "sf_reply": sf[g]["children"].get(mv, {}).get("best"),
+                    "reply_scores": sf[g]["children"].get(mv, {}).get("scores"),
+                }
+                for m, mv, rep, prob in rows
+            ],
+        }
         for g, rows in enumerate(plan)
     ]
     print(json.dumps({k: v for k, v in out.items() if k != "raw"}, indent=1))

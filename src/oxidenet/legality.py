@@ -108,7 +108,9 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("checkpoint", type=Path, help="training checkpoint (best.pt or last.pt)")
     p.add_argument("--data", type=Path, default=Path("output/otb.oxg"), help="OTB games (.oxg)")
-    p.add_argument("--endgames", type=Path, default=Path("output/endgames.oxg"), help="endgame games (.oxg); 'none' to skip")
+    p.add_argument(
+        "--endgames", type=Path, default=Path("output/endgames.oxg"), help="endgame games (.oxg); 'none' to skip"
+    )
     p.add_argument("--positions", type=int, default=10_000, help="positions drawn from each file")
     p.add_argument("--val-fraction", type=float, default=None, help="OTB validation split (default: the checkpoint's)")
     p.add_argument("--min-elo", type=int, default=None, help="OTB Elo filter (default: the checkpoint's)")
@@ -131,7 +133,10 @@ def main(argv: list[str] | None = None) -> int:
     if str(args.endgames) != "none":
         sets["Endgames"] = PositionSet(args.endgames)
 
-    print(f"{args.checkpoint}: {'LoopNet prior' if isinstance(model, LoopNet) else 'MLP policy'}, unmasked", file=sys.stderr)
+    print(
+        f"{args.checkpoint}: {'LoopNet prior' if isinstance(model, LoopNet) else 'MLP policy'}, unmasked",
+        file=sys.stderr,
+    )
     results = {name: evaluate(model, ps, args.positions, args.batch_size, args.seed) for name, ps in sets.items()}
     print(report(results))
     return 0

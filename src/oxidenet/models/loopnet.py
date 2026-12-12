@@ -163,9 +163,7 @@ class LoopNet(nn.Module):
             outputs = self.refine(h, legal, counts, steps)
         else:
             order = counts.argsort()
-            parts = [
-                self.refine(h[c], legal[c], counts[c], steps) for c in order.tensor_split(chunks)
-            ]
+            parts = [self.refine(h[c], legal[c], counts[c], steps) for c in order.tensor_split(chunks)]
             inverse = order.argsort()
             outputs = tuple(
                 None if part[0] is None else torch.cat(part, dim=-2)[..., inverse, :] for part in zip(*parts)

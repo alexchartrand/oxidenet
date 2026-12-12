@@ -175,8 +175,11 @@ class Engine:
                 self.model, games, o.lines, o.depth, LINE_REPETITION, self.device, o.memory, o.branch, o.wide
             )
             return [
-                (torch.from_numpy(thought.final_logits[g, : len(game.legal_moves())]).to(self.device),
-                 float(thought.final_value[g]), None)
+                (
+                    torch.from_numpy(thought.final_logits[g, : len(game.legal_moves())]).to(self.device),
+                    float(thought.final_value[g]),
+                    None,
+                )
                 for g, game in enumerate(games)
             ]
         x = torch.from_numpy(np.stack([g.encode() for g in games])).to(self.device).float()
@@ -302,7 +305,9 @@ def uci_loop(engine: Engine, inp: TextIO = sys.stdin, out: TextIO = sys.stdout) 
                         send(f"info string bad Iterations: {value}")
                 elif name.lower() in ("lines", "depth", "branch") and isinstance(engine.model, ThinkNet):
                     try:
-                        setattr(engine.think_options, name.lower(), max(1 if name.lower() == "branch" else 0, int(value)))
+                        setattr(
+                            engine.think_options, name.lower(), max(1 if name.lower() == "branch" else 0, int(value))
+                        )
                     except ValueError:
                         send(f"info string bad {name}: {value}")
                 elif name.lower() == "wide" and isinstance(engine.model, ThinkNet):

@@ -329,16 +329,12 @@ def run(argv: list[str] | None = None) -> int:
         save_every=args.save_every,
         amp=args.amp,
     )
-    trainer = Trainer(
-        model, model.getOptimizer(args.lr), train_ds, val_ds, out, device, config, run_args=vars(args)
-    )
+    trainer = Trainer(model, model.getOptimizer(args.lr), train_ds, val_ds, out, device, config, run_args=vars(args))
     if args.resume:
         trainer.resume(args.resume)
         settings = ", ".join(f"{k}={v}" for k, v in vars(args).items() if k not in ("resume", "out"))
         p = trainer.progress
-        print(
-            f"resuming {args.resume} at epoch {p.epoch} batch {p.batch_in_epoch}, step {p.step}: {settings}"
-        )
+        print(f"resuming {args.resume} at epoch {p.epoch} batch {p.batch_in_epoch}, step {p.step}: {settings}")
 
     n_params = sum(p.numel() for p in model.parameters())
     print(f"device {device} | {args.model} | {n_params / 1e6:.1f}M params | run dir {out}")

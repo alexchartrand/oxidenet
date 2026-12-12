@@ -74,13 +74,20 @@ def main(argv: list[str] | None = None) -> int:
     puzzles = read_puzzles(args.puzzles, args.limit)
     pairs = [(q.fen, q.moves) for q in puzzles]
 
-    rows: list[tuple[str, Engine]] = [("prior", Engine(model, args.device, moves_left_margin=0,
-                                                       think_options=ThinkOptions(memory="prior")))]
+    rows: list[tuple[str, Engine]] = [
+        ("prior", Engine(model, args.device, moves_left_margin=0, think_options=ThinkOptions(memory="prior")))
+    ]
     for d in (int(x) for x in args.depths.split(",")):
-        variants = [("B=1", 1, "min")] if d == 1 else [("B=1", 1, "min"), ("B=2 min", 2, "min"), ("B=2 mean", 2, "mean")]
+        variants = (
+            [("B=1", 1, "min")] if d == 1 else [("B=1", 1, "min"), ("B=2 min", 2, "min"), ("B=2 mean", 2, "mean")]
+        )
         for name, b, how in variants:
-            rows.append((f"D={d} {name}", TargetEngine(model, args.device, lines=args.lines, depth=d, branch=b,
-                                                       how=how, gamma=args.gamma)))
+            rows.append(
+                (
+                    f"D={d} {name}",
+                    TargetEngine(model, args.device, lines=args.lines, depth=d, branch=b, how=how, gamma=args.gamma),
+                )
+            )
 
     results: dict[str, dict] = {}
     for name, engine in rows:
@@ -99,8 +106,10 @@ def main(argv: list[str] | None = None) -> int:
     print("\n| Target | Solved | vs prior (won / lost) |\n|---|---|---|")
     for name, r in results.items():
         s = np.array(r["solved"])
-        print(f"| {name} | {100 * r['accuracy']:.1f}% | {int(((s == 1) & (prior == 0)).sum())} / "
-              f"{int(((s == 0) & (prior == 1)).sum())} |")
+        print(
+            f"| {name} | {100 * r['accuracy']:.1f}% | {int(((s == 1) & (prior == 0)).sum())} / "
+            f"{int(((s == 0) & (prior == 1)).sum())} |"
+        )
     best = max(results, key=lambda k: results[k]["accuracy"])
     print(f"\nBest: {best}\n" + report(puzzles, [bool(x) for x in results[best]["solved"]]))
     return 0

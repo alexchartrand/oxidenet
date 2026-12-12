@@ -214,8 +214,14 @@ mod tests {
         assert_eq!(Bitboard::FILE_A.west(), Bitboard::EMPTY);
         assert_eq!(Bitboard::RANK_8.north(), Bitboard::EMPTY);
         assert_eq!(Bitboard::RANK_1.south(), Bitboard::EMPTY);
-        assert_eq!(Bitboard::from_square(sq("e4")).north(), Bitboard::from_square(sq("e5")));
-        assert_eq!(Bitboard::from_square(sq("e4")).east(), Bitboard::from_square(sq("f4")));
+        assert_eq!(
+            Bitboard::from_square(sq("e4")).north(),
+            Bitboard::from_square(sq("e5"))
+        );
+        assert_eq!(
+            Bitboard::from_square(sq("e4")).east(),
+            Bitboard::from_square(sq("f4"))
+        );
     }
 
     #[test]
@@ -240,8 +246,8 @@ mod tests {
         let b2 = Bitboard(1 << 9);
         assert_eq!(b2.north_west(), Bitboard(1 << 16)); // a3
         assert_eq!(b2.north_east(), Bitboard(1 << 18)); // c3
-        assert_eq!(b2.south_west(), Bitboard(1 << 0));  // a1
-        assert_eq!(b2.south_east(), Bitboard(1 << 2));  // c1
+        assert_eq!(b2.south_west(), Bitboard(1 << 0)); // a1
+        assert_eq!(b2.south_east(), Bitboard(1 << 2)); // c1
         assert!(Bitboard::FILE_A.north_west().is_empty());
         assert!(Bitboard::FILE_H.north_east().is_empty());
     }

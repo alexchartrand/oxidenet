@@ -74,7 +74,11 @@ impl<'a> Starts<'a> {
         let table = tb.table(material)?;
         let mut by_plies: Vec<Vec<u32>> = vec![Vec::new(); 256];
         for stm in Color::ALL {
-            let flag = if stm == Color::Black { BLACK_TO_MOVE } else { 0 };
+            let flag = if stm == Color::Black {
+                BLACK_TO_MOVE
+            } else {
+                0
+            };
             for (index, &v) in table.values(stm).iter().enumerate() {
                 if let Some(Dtm::Win(p) | Dtm::Loss(p)) = Dtm::from_byte(v)
                     && p > 0
@@ -93,7 +97,11 @@ impl<'a> Starts<'a> {
     pub fn sample(&self, rng: &mut Rng) -> Option<Game> {
         let game = match self {
             Starts::Uniform(table) => (0..MAX_TRIES).find_map(|_| {
-                let stm = if rng.below(2) == 0 { Color::White } else { Color::Black };
+                let stm = if rng.below(2) == 0 {
+                    Color::White
+                } else {
+                    Color::Black
+                };
                 match table.position(stm, rng.below(table.slots()))? {
                     (_, Dtm::Draw | Dtm::Loss(0)) => None,
                     (game, _) => Some(game),
@@ -105,8 +113,15 @@ impl<'a> Starts<'a> {
                 }
                 let bucket = &by_plies[rng.below(by_plies.len())];
                 let entry = bucket[rng.below(bucket.len())];
-                let stm = if entry & BLACK_TO_MOVE != 0 { Color::Black } else { Color::White };
-                table.position(stm, (entry & !BLACK_TO_MOVE) as usize).expect("indexed a valid slot").0
+                let stm = if entry & BLACK_TO_MOVE != 0 {
+                    Color::Black
+                } else {
+                    Color::White
+                };
+                table
+                    .position(stm, (entry & !BLACK_TO_MOVE) as usize)
+                    .expect("indexed a valid slot")
+                    .0
             }
         };
         Some(transformed(&game, rng.below(8) as u8, rng.below(2) == 1))
@@ -122,13 +137,26 @@ fn transformed(game: &Game, t: u8, swap: bool) -> Game {
         let mut piece = game.board().piece_at(sq).expect("occupied");
         let mut to = transform(t, sq.index());
         if swap {
-            piece = Piece { color: piece.color.opposite(), kind: piece.kind };
+            piece = Piece {
+                color: piece.color.opposite(),
+                kind: piece.kind,
+            };
             to ^= 56;
         }
         board.put(piece, Square::new(to).expect("transformed square"));
     }
-    let stm = if swap { game.side_to_move().opposite() } else { game.side_to_move() };
-    let state = State { side_to_move: stm, castling: 0, ep_square: None, halfmove_clock: 0, fullmove_number: 1 };
+    let stm = if swap {
+        game.side_to_move().opposite()
+    } else {
+        game.side_to_move()
+    };
+    let state = State {
+        side_to_move: stm,
+        castling: 0,
+        ep_square: None,
+        halfmove_clock: 0,
+        fullmove_number: 1,
+    };
     Game::from_parts(board, state)
 }
 
@@ -159,7 +187,12 @@ pub fn play_to_mate(tb: &Tablebase, start: &Game, rng: &mut Rng) -> Result<Vec<M
         moves.push(mv);
     }
     debug_assert!(game.is_checkmate());
-    debug_assert_eq!(moves.len(), plies, "{}: optimal play must take exactly the DTM", start.to_fen());
+    debug_assert_eq!(
+        moves.len(),
+        plies,
+        "{}: optimal play must take exactly the DTM",
+        start.to_fen()
+    );
     Ok(moves)
 }
 
@@ -172,16 +205,29 @@ pub fn random_game(
     game_id: u64,
     rng: &mut Rng,
 ) -> Result<Option<GameRecord>, ProbeError> {
-    let Some(start) = starts.sample(rng) else { return Ok(None) };
+    let Some(start) = starts.sample(rng) else {
+        return Ok(None);
+    };
     let moves = play_to_mate(tb, &start, rng)?;
     // The side to move after the last move is mated: odd plies mean the
     // side to move at the start delivers mate.
-    let mated = if moves.len() % 2 == 1 { start.side_to_move().opposite() } else { start.side_to_move() };
+    let mated = if moves.len() % 2 == 1 {
+        start.side_to_move().opposite()
+    } else {
+        start.side_to_move()
+    };
     let outcome = match mated {
         Color::White => Outcome::BlackWins,
         Color::Black => Outcome::WhiteWins,
     };
-    Ok(Some(GameRecord { game_id, white_elo: 0, black_elo: 0, outcome, start_fen: Some(start.to_fen()), moves }))
+    Ok(Some(GameRecord {
+        game_id,
+        white_elo: 0,
+        black_elo: 0,
+        outcome,
+        start_fen: Some(start.to_fen()),
+        moves,
+    }))
 }
 
 #[cfg(test)]
@@ -212,12 +258,21 @@ mod tests {
         let mut rng = Rng::new(7);
         let mut colors = [0; 2];
         for i in 0..200 {
-            let rec = random_game(&tb, &starts[i as usize % 4], i, &mut rng).unwrap().expect("KQK and KRK have wins");
+            let rec = random_game(&tb, &starts[i as usize % 4], i, &mut rng)
+                .unwrap()
+                .expect("KQK and KRK have wins");
             let start = rec.start();
             let dtm = tb.probe_game(&start).unwrap();
-            assert!(matches!(dtm, Dtm::Win(p) | Dtm::Loss(p) if p as usize == rec.moves.len() && p > 0));
+            assert!(
+                matches!(dtm, Dtm::Win(p) | Dtm::Loss(p) if p as usize == rec.moves.len() && p > 0)
+            );
             // Round-trips through the stored FEN.
-            assert_eq!(Game::from_fen(rec.start_fen.as_deref().unwrap()).unwrap().to_fen(), start.to_fen());
+            assert_eq!(
+                Game::from_fen(rec.start_fen.as_deref().unwrap())
+                    .unwrap()
+                    .to_fen(),
+                start.to_fen()
+            );
 
             let mut game = start.clone();
             for &mv in &rec.moves {
@@ -226,7 +281,11 @@ mod tests {
             }
             assert!(game.is_checkmate());
             let winner = game.side_to_move().opposite();
-            let expected = if winner == Color::White { Outcome::WhiteWins } else { Outcome::BlackWins };
+            let expected = if winner == Color::White {
+                Outcome::WhiteWins
+            } else {
+                Outcome::BlackWins
+            };
             assert_eq!(rec.outcome, expected);
             colors[winner.index()] += 1;
         }
@@ -237,7 +296,10 @@ mod tests {
     #[test]
     fn same_seed_same_games() {
         let tb = tb(&["KRvK"]);
-        for starts in [Starts::uniform(&tb, mat("KRvK")).unwrap(), Starts::by_mate_length(&tb, mat("KRvK")).unwrap()] {
+        for starts in [
+            Starts::uniform(&tb, mat("KRvK")).unwrap(),
+            Starts::by_mate_length(&tb, mat("KRvK")).unwrap(),
+        ] {
             let (mut a, mut b) = (Rng::new(1), Rng::new(1));
             for i in 0..20 {
                 assert_eq!(
@@ -259,7 +321,9 @@ mod tests {
     fn by_mate_length_draws_every_length_equally() {
         let tb = tb(&["KRvK"]);
         let starts = Starts::by_mate_length(&tb, mat("KRvK")).unwrap();
-        let Starts::ByMateLength { by_plies, .. } = &starts else { unreachable!() };
+        let Starts::ByMateLength { by_plies, .. } = &starts else {
+            unreachable!()
+        };
         // KRK: every length from 1 ply to the longest mate (16 moves).
         let longest = tb.table(mat("KRvK")).unwrap().longest_win(Color::White) as usize;
         assert_eq!(longest, 31);
@@ -270,11 +334,16 @@ mod tests {
         let n = 6600;
         for _ in 0..n {
             let game = starts.sample(&mut rng).unwrap();
-            let (Dtm::Win(p) | Dtm::Loss(p)) = tb.probe_game(&game).unwrap() else { panic!("drawn start") };
+            let (Dtm::Win(p) | Dtm::Loss(p)) = tb.probe_game(&game).unwrap() else {
+                panic!("drawn start")
+            };
             counts[p as usize] += 1;
         }
         // About n / 32 = 206 each.
-        assert!(counts[1..].iter().all(|&c| (130..300).contains(&c)), "{counts:?}");
+        assert!(
+            counts[1..].iter().all(|&c| (130..300).contains(&c)),
+            "{counts:?}"
+        );
     }
 
     #[test]
@@ -284,7 +353,11 @@ mod tests {
         let dtm = tb.probe_game(&game).unwrap();
         for t in 0..8 {
             for swap in [false, true] {
-                assert_eq!(tb.probe_game(&transformed(&game, t, swap)), Some(dtm), "t={t} swap={swap}");
+                assert_eq!(
+                    tb.probe_game(&transformed(&game, t, swap)),
+                    Some(dtm),
+                    "t={t} swap={swap}"
+                );
             }
         }
     }

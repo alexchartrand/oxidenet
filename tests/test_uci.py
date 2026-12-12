@@ -189,8 +189,15 @@ def loopnet_checkpoint(path: Path) -> Path:
     from oxidenet.models import build_model
 
     torch.manual_seed(0)
-    args = {"model": "loopnet", "dim": 32, "heads": 4, "enc_layers": 1, "loop_layers": 1, "iterations": 2,
-            "moves_left_weight": 0.1}
+    args = {
+        "model": "loopnet",
+        "dim": 32,
+        "heads": 4,
+        "enc_layers": 1,
+        "loop_layers": 1,
+        "iterations": 2,
+        "moves_left_weight": 0.1,
+    }
     model = build_model(args)
     for p in model.parameters():  # spread the logits so that the move choice isn't a near-tie
         torch.nn.init.normal_(p, std=0.2) if p.dim() > 1 else None
@@ -242,8 +249,14 @@ def test_thinknet_engine_and_options(tmp_path: Path) -> None:
     torch.testing.assert_close(loaded.reader_move[1].weight, model.reader_move[1].weight)
 
     engine = Engine(loaded, think_options=ThinkOptions(branch=2, wide=True))
-    lines = run(engine, "uci", "setoption name Lines value 3", "setoption name Wide value false",
-                "position fen " + FENS[1], "go")
+    lines = run(
+        engine,
+        "uci",
+        "setoption name Lines value 3",
+        "setoption name Wide value false",
+        "position fen " + FENS[1],
+        "go",
+    )
     assert "option name Lines type spin default 2 min 0 max 64" in lines
     assert "option name Wide type check default true" in lines
     assert engine.think_options.lines == 3 and not engine.think_options.wide

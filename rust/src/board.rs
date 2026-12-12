@@ -173,7 +173,10 @@ mod tests {
         let b = Board::startpos();
         assert_eq!(b.to_placement(), STARTING_PLACEMENT);
         assert_eq!(b.occupied().count(), 32);
-        assert_eq!(b.pieces(Color::White, PieceKind::Pawn).0, 0x0000_0000_0000_FF00);
+        assert_eq!(
+            b.pieces(Color::White, PieceKind::Pawn).0,
+            0x0000_0000_0000_FF00
+        );
         assert_eq!(b.pieces(Color::Black, PieceKind::King).0, 1u64 << 60);
     }
 
@@ -184,7 +187,10 @@ mod tests {
             "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8",
             "4k3/8/8/8/8/8/8/4K3",
         ] {
-            assert_eq!(Board::from_placement(placement).unwrap().to_placement(), placement);
+            assert_eq!(
+                Board::from_placement(placement).unwrap().to_placement(),
+                placement
+            );
         }
     }
 
@@ -198,7 +204,10 @@ mod tests {
             "x7/8/8/8/8/8/8/8",
             "8/8/8/8/8/8/8/8/8",
         ] {
-            assert!(Board::from_placement(placement).is_none(), "accepted {placement:?}");
+            assert!(
+                Board::from_placement(placement).is_none(),
+                "accepted {placement:?}"
+            );
         }
     }
 
@@ -206,8 +215,14 @@ mod tests {
     fn put_and_remove() {
         let mut b = Board::empty();
         let e4 = Square::parse("e4").unwrap();
-        let wq = Piece { color: Color::White, kind: PieceKind::Queen };
-        let bn = Piece { color: Color::Black, kind: PieceKind::Knight };
+        let wq = Piece {
+            color: Color::White,
+            kind: PieceKind::Queen,
+        };
+        let bn = Piece {
+            color: Color::Black,
+            kind: PieceKind::Knight,
+        };
         b.put(wq, e4);
         b.put(bn, e4);
         assert_eq!(b.piece_at(e4), Some(bn));

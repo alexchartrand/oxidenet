@@ -57,8 +57,18 @@ pub fn encode_into(game: &Game, out: &mut [u8]) {
 
     let rights = game.castling_rights();
     let (our_k, our_q, their_k, their_q) = match us {
-        Color::White => (castling::WHITE_KINGSIDE, castling::WHITE_QUEENSIDE, castling::BLACK_KINGSIDE, castling::BLACK_QUEENSIDE),
-        Color::Black => (castling::BLACK_KINGSIDE, castling::BLACK_QUEENSIDE, castling::WHITE_KINGSIDE, castling::WHITE_QUEENSIDE),
+        Color::White => (
+            castling::WHITE_KINGSIDE,
+            castling::WHITE_QUEENSIDE,
+            castling::BLACK_KINGSIDE,
+            castling::BLACK_QUEENSIDE,
+        ),
+        Color::Black => (
+            castling::BLACK_KINGSIDE,
+            castling::BLACK_QUEENSIDE,
+            castling::WHITE_KINGSIDE,
+            castling::WHITE_QUEENSIDE,
+        ),
     };
     let mut fill = |plane: usize, on: bool| {
         if on {
@@ -93,7 +103,13 @@ mod tests {
     #[test]
     fn startpos_planes() {
         let planes = encode(&Game::new());
-        assert_eq!(planes[..PIECE_PLANES * PLANE_SIZE].iter().map(|&v| v as u32).sum::<u32>(), 32);
+        assert_eq!(
+            planes[..PIECE_PLANES * PLANE_SIZE]
+                .iter()
+                .map(|&v| v as u32)
+                .sum::<u32>(),
+            32
+        );
         // Our pawns (plane 0) fill rank 2 (row 1).
         assert!(planes[8..16].iter().all(|&v| v == 1));
         // Their king (plane 11) is on e8 (row 7, file 4).
@@ -111,7 +127,8 @@ mod tests {
         // position (ranks mirrored, colors swapped): a black pawn on e5, ep square e6.
         let mut game = Game::new();
         game.play_uci("e2e4").unwrap();
-        let flipped = Game::from_fen("rnbqkbnr/pppp1ppp/8/4p3/8/8/PPPPPPPP/RNBQKBNR w KQkq e6 0 1").unwrap();
+        let flipped =
+            Game::from_fen("rnbqkbnr/pppp1ppp/8/4p3/8/8/PPPPPPPP/RNBQKBNR w KQkq e6 0 1").unwrap();
         assert_eq!(encode(&game), encode(&flipped));
         // Their e-pawn sits on relative e5 (row 4), the ep square on relative e6 (row 5).
         assert_eq!(encode(&game)[6 * 64 + 4 * 8 + 4], 1);
@@ -126,16 +143,28 @@ mod tests {
         assert!(plane(&planes, OUR_KINGSIDE_PLANE).iter().all(|&v| v == 0));
         assert!(plane(&planes, OUR_QUEENSIDE_PLANE).iter().all(|&v| v == 1));
         assert!(plane(&planes, THEIR_KINGSIDE_PLANE).iter().all(|&v| v == 1));
-        assert!(plane(&planes, THEIR_QUEENSIDE_PLANE).iter().all(|&v| v == 0));
+        assert!(
+            plane(&planes, THEIR_QUEENSIDE_PLANE)
+                .iter()
+                .all(|&v| v == 0)
+        );
     }
 
     #[test]
     fn repetition_plane() {
         let mut game = Game::new();
         for uci in ["g1f3", "g8f6", "f3g1", "f6g8"] {
-            assert!(plane(&encode(&game), REPETITION_PLANE).iter().all(|&v| v == 0));
+            assert!(
+                plane(&encode(&game), REPETITION_PLANE)
+                    .iter()
+                    .all(|&v| v == 0)
+            );
             game.play_uci(uci).unwrap();
         }
-        assert!(plane(&encode(&game), REPETITION_PLANE).iter().all(|&v| v == 1));
+        assert!(
+            plane(&encode(&game), REPETITION_PLANE)
+                .iter()
+                .all(|&v| v == 1)
+        );
     }
 }

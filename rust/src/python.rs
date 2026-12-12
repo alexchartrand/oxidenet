@@ -5,11 +5,13 @@ use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArray4, PyReadonlyArray
 use pyo3::exceptions::{PyIOError, PyIndexError, PyValueError};
 use pyo3::prelude::*;
 
-use crate::dataset::{Filter, Labels, POLICY_SIZE, PositionSet, Split, legal_mask_into, policy_index};
+use crate::dataset::{
+    Filter, Labels, POLICY_SIZE, PositionSet, Split, legal_mask_into, policy_index,
+};
 use crate::encode::{ENCODED_LEN, NUM_PLANES, encode, encode_into};
+use crate::game::{Game, STARTING_FEN};
 use crate::gamefile::GameFile;
 use crate::tablebase::{Dtm, MAX_PIECES, Material, Tablebase};
-use crate::game::{Game, STARTING_FEN};
 use crate::types::{Color, Piece, Square};
 
 #[pyclass(name = "Game", module = "oxidenet._core")]
@@ -18,7 +20,8 @@ pub struct PyGame {
 }
 
 fn square_arg(square: u8) -> PyResult<Square> {
-    Square::new(square).ok_or_else(|| PyValueError::new_err(format!("square out of range: {square}")))
+    Square::new(square)
+        .ok_or_else(|| PyValueError::new_err(format!("square out of range: {square}")))
 }
 
 #[pymethods]
@@ -84,13 +87,19 @@ impl PyGame {
     /// Plays a legal move in UCI notation (e.g. `"e2e4"`, `"e7e8q"`, castling as `"e1g1"`).
     /// Raises ValueError if the move is malformed or illegal.
     fn make_move(&mut self, uci: &str) -> PyResult<()> {
-        self.inner.play_uci(uci).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        self.inner
+            .play_uci(uci)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(())
     }
 
     /// Legal moves for the side to move in UCI notation.
     fn legal_moves(&self) -> Vec<String> {
-        self.inner.legal_moves().iter().map(|m| m.to_string()).collect()
+        self.inner
+            .legal_moves()
+            .iter()
+            .map(|m| m.to_string())
+            .collect()
     }
 
     /// Policy-head index (`0..POLICY_SIZE`) of each legal move, in the same order
@@ -99,7 +108,11 @@ impl PyGame {
     /// the move for a chosen index is the `legal_moves()` entry at the same position.
     fn legal_move_indices(&self) -> Vec<u16> {
         let side = self.inner.side_to_move();
-        self.inner.legal_moves().iter().map(|&m| policy_index(m, side) as u16).collect()
+        self.inner
+            .legal_moves()
+            .iter()
+            .map(|&m| policy_index(m, side) as u16)
+            .collect()
     }
 
     /// `(POLICY_SIZE,)` bool array, True at the policy index of every legal move.
@@ -169,7 +182,11 @@ impl PyGame {
 
     /// FEN letter of the piece on `square` (0 = a1 .. 63 = h8), or None.
     fn piece_at(&self, square: u8) -> PyResult<Option<char>> {
-        Ok(self.inner.board().piece_at(square_arg(square)?).map(Piece::to_fen_char))
+        Ok(self
+            .inner
+            .board()
+            .piece_at(square_arg(square)?)
+            .map(Piece::to_fen_char))
     }
 
     /// `(NUM_PLANES, 8, 8)` uint8 array indexed `[plane, rank, file]`, from the
@@ -184,7 +201,9 @@ impl PyGame {
 
     /// Copies the game, including its move history.
     fn copy(&self) -> Self {
-        Self { inner: self.inner.clone() }
+        Self {
+            inner: self.inner.clone(),
+        }
     }
 
     fn __copy__(&self) -> Self {
@@ -251,12 +270,23 @@ impl PyPositionSet {
             None => Split::All,
             Some("train") => Split::Train,
             Some("val") => Split::Validation,
-            Some(other) => return Err(PyValueError::new_err(format!("split must be 'train', 'val' or None, not {other:?}"))),
+            Some(other) => {
+                return Err(PyValueError::new_err(format!(
+                    "split must be 'train', 'val' or None, not {other:?}"
+                )));
+            }
         };
         if !(0.0..=1.0).contains(&val_fraction) {
-            return Err(PyValueError::new_err(format!("val_fraction must be in [0, 1], not {val_fraction}")));
+            return Err(PyValueError::new_err(format!(
+                "val_fraction must be in [0, 1], not {val_fraction}"
+            )));
         }
-        let filter = Filter { min_elo, require_result, split, val_fraction };
+        let filter = Filter {
+            min_elo,
+            require_result,
+            split,
+            val_fraction,
+        };
         let inner = py
             .detach(|| GameFile::open(&path).and_then(|f| PositionSet::new(f, filter)))
             .map_err(|e| PyIOError::new_err(format!("{}: {e}", path.display())))?;
@@ -280,9 +310,14 @@ impl PyPositionSet {
             .iter()
             .map(|&pos| {
                 if pos >= len {
-                    return Err(PyIndexError::new_err(format!("position {pos} out of range ({len} positions)")));
+                    return Err(PyIndexError::new_err(format!(
+                        "position {pos} out of range ({len} positions)"
+                    )));
                 }
-                let (game, mv) = self.inner.game_at(pos).map_err(|e| PyIOError::new_err(e.to_string()))?;
+                let (game, mv) = self
+                    .inner
+                    .game_at(pos)
+                    .map_err(|e| PyIOError::new_err(e.to_string()))?;
                 Ok((PyGame { inner: game }, mv.to_string()))
             })
             .collect()
@@ -296,21 +331,32 @@ impl PyPositionSet {
     /// policy index of the move played, `(N,)` int8 result for the side to move
     /// (1 win, 0 draw, -1 loss), `(N,)` uint16 Elos (0 = unrated), and `(N,)` uint8
     /// half-moves since the last capture or pawn move (capped at 255).
-    fn get_batch<'py>(&self, py: Python<'py>, positions: PyReadonlyArray1<'py, u64>) -> PyResult<Batch<'py>> {
+    fn get_batch<'py>(
+        &self,
+        py: Python<'py>,
+        positions: PyReadonlyArray1<'py, u64>,
+    ) -> PyResult<Batch<'py>> {
         let positions = positions.as_slice()?.to_vec();
         let len = self.inner.len();
         if let Some(&bad) = positions.iter().find(|&&p| p >= len) {
-            return Err(PyIndexError::new_err(format!("position {bad} out of range ({len} positions)")));
+            return Err(PyIndexError::new_err(format!(
+                "position {bad} out of range ({len} positions)"
+            )));
         }
         let n = positions.len();
         let mut planes = vec![0u8; n * ENCODED_LEN];
         let mut legal = vec![false; n * POLICY_SIZE];
         let mut labels = vec![Labels::default(); n];
-        py.detach(|| self.inner.sample_batch(&positions, &mut planes, &mut legal, &mut labels))
-            .map_err(|e| PyIOError::new_err(e.to_string()))?;
+        py.detach(|| {
+            self.inner
+                .sample_batch(&positions, &mut planes, &mut legal, &mut labels)
+        })
+        .map_err(|e| PyIOError::new_err(e.to_string()))?;
 
-        let planes = Array4::from_shape_vec((n, NUM_PLANES, 8, 8), planes).expect("sized to N * ENCODED_LEN");
-        let legal = Array2::from_shape_vec((n, POLICY_SIZE), legal).expect("sized to N * POLICY_SIZE");
+        let planes = Array4::from_shape_vec((n, NUM_PLANES, 8, 8), planes)
+            .expect("sized to N * ENCODED_LEN");
+        let legal =
+            Array2::from_shape_vec((n, POLICY_SIZE), legal).expect("sized to N * POLICY_SIZE");
         Ok((
             planes.into_pyarray(py),
             legal.into_pyarray(py),
@@ -356,10 +402,13 @@ impl PyTablebase {
     /// Builds the table for an endgame such as "KQvKR" (either orientation),
     /// and the smaller ones it reaches by captures, if not loaded yet.
     fn build(&mut self, py: Python<'_>, endgame: &str) -> PyResult<()> {
-        let m = Material::parse(endgame)
-            .ok_or_else(|| PyValueError::new_err(format!("not a pawnless endgame like KQvKR: {endgame:?}")))?;
+        let m = Material::parse(endgame).ok_or_else(|| {
+            PyValueError::new_err(format!("not a pawnless endgame like KQvKR: {endgame:?}"))
+        })?;
         if m.piece_count() > MAX_PIECES {
-            return Err(PyValueError::new_err(format!("{endgame}: more than {MAX_PIECES} pieces")));
+            return Err(PyValueError::new_err(format!(
+                "{endgame}: more than {MAX_PIECES} pieces"
+            )));
         }
         let inner = &mut self.inner;
         py.detach(|| inner.build(m));
@@ -369,25 +418,38 @@ impl PyTablebase {
     /// Endgames with a table, smallest first.
     #[getter]
     fn endgames(&self) -> Vec<String> {
-        self.inner.materials().iter().map(ToString::to_string).collect()
+        self.inner
+            .materials()
+            .iter()
+            .map(ToString::to_string)
+            .collect()
     }
 
     /// Plies to mate for the side to move: positive (odd) if it mates, zero or
     /// negative (even) if it is mated, None for a draw.
     fn probe_dtm(&self, fen: &str) -> PyResult<Option<i32>> {
         let game = game_from_fen(fen)?;
-        Ok(match self.inner.try_probe_game(&game).map_err(|e| probe_err(fen, e))? {
-            Dtm::Win(p) => Some(i32::from(p)),
-            Dtm::Loss(p) => Some(-i32::from(p)),
-            Dtm::Draw => None,
-        })
+        Ok(
+            match self
+                .inner
+                .try_probe_game(&game)
+                .map_err(|e| probe_err(fen, e))?
+            {
+                Dtm::Win(p) => Some(i32::from(p)),
+                Dtm::Loss(p) => Some(-i32::from(p)),
+                Dtm::Draw => None,
+            },
+        )
     }
 
     /// Legal moves (UCI) that keep the best result: the fastest mates, the
     /// slowest losses, or the drawing moves. Empty if there is no legal move.
     fn best_moves(&self, fen: &str) -> PyResult<Vec<String>> {
         let game = game_from_fen(fen)?;
-        let moves = self.inner.try_best_moves(&game).map_err(|e| probe_err(fen, e))?;
+        let moves = self
+            .inner
+            .try_best_moves(&game)
+            .map_err(|e| probe_err(fen, e))?;
         Ok(moves.iter().map(ToString::to_string).collect())
     }
 

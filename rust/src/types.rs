@@ -38,7 +38,11 @@ impl Square {
     }
 
     pub const fn from_file_rank(file: u8, rank: u8) -> Option<Self> {
-        if file < 8 && rank < 8 { Some(Self(rank * 8 + file)) } else { None }
+        if file < 8 && rank < 8 {
+            Some(Self(rank * 8 + file))
+        } else {
+            None
+        }
     }
 
     pub const fn index(self) -> u8 {
@@ -64,7 +68,12 @@ impl Square {
 
 impl fmt::Display for Square {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}{}", (b'a' + self.file()) as char, (b'1' + self.rank()) as char)
+        write!(
+            f,
+            "{}{}",
+            (b'a' + self.file()) as char,
+            (b'1' + self.rank()) as char
+        )
     }
 }
 
@@ -135,7 +144,11 @@ pub struct Piece {
 impl Piece {
     /// Uppercase = white, lowercase = black, as in FEN.
     pub fn from_fen_char(c: char) -> Option<Self> {
-        let color = if c.is_ascii_uppercase() { Color::White } else { Color::Black };
+        let color = if c.is_ascii_uppercase() {
+            Color::White
+        } else {
+            Color::Black
+        };
         let lower = c.to_ascii_lowercase();
         let kind = PieceKind::ALL.into_iter().find(|k| k.char() == lower)?;
         Some(Self { color, kind })

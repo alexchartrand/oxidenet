@@ -42,13 +42,23 @@ fn parse_args() -> Result<Args, String> {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--min-elo" => {
-                min_elo = it.next().and_then(|v| v.parse().ok()).ok_or("--min-elo needs a number")?
+                min_elo = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or("--min-elo needs a number")?
             }
             "--id-base" => {
-                id_base = it.next().and_then(|v| v.parse().ok()).ok_or("--id-base needs a number")?
+                id_base = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or("--id-base needs a number")?
             }
             "--limit" => {
-                limit = Some(it.next().and_then(|v| v.parse().ok()).ok_or("--limit needs a number")?)
+                limit = Some(
+                    it.next()
+                        .and_then(|v| v.parse().ok())
+                        .ok_or("--limit needs a number")?,
+                )
             }
             _ if arg.starts_with("--") => return Err(format!("unknown option {arg}")),
             _ => positional.push(PathBuf::from(arg)),
@@ -56,7 +66,13 @@ fn parse_args() -> Result<Args, String> {
     }
     let [input, output] = <[PathBuf; 2]>::try_from(positional)
         .map_err(|_| "expected <database.si5|.si4> <output.oxg>".to_string())?;
-    Ok(Args { input, output, min_elo, id_base, limit })
+    Ok(Args {
+        input,
+        output,
+        min_elo,
+        id_base,
+        limit,
+    })
 }
 
 /// The two SCID database versions share an API but not a trait.
@@ -126,7 +142,11 @@ fn convert(db: &Database, n: usize, args: &Args) -> Converted {
     if game.moves.is_empty() {
         return Converted::Empty;
     }
-    let elo = |tag| game.tag(tag).and_then(|v| v.parse::<u16>().ok()).unwrap_or(0);
+    let elo = |tag| {
+        game.tag(tag)
+            .and_then(|v| v.parse::<u16>().ok())
+            .unwrap_or(0)
+    };
     let (white_elo, black_elo) = (elo("WhiteElo"), elo("BlackElo"));
     if white_elo.min(black_elo) < args.min_elo {
         return Converted::BelowElo;
@@ -144,10 +164,14 @@ fn convert(db: &Database, n: usize, args: &Args) -> Converted {
 fn run(args: &Args) -> Result<Stats, String> {
     let db = Database::open(&args.input)?;
     let total = db.game_count();
-    eprintln!("{}: {total} games, {} threads", args.input.display(), rayon::current_num_threads());
+    eprintln!(
+        "{}: {total} games, {} threads",
+        args.input.display(),
+        rayon::current_num_threads()
+    );
 
-    let mut writer = GameWriter::create(&args.output)
-        .map_err(|e| format!("{}: {e}", args.output.display()))?;
+    let mut writer =
+        GameWriter::create(&args.output).map_err(|e| format!("{}: {e}", args.output.display()))?;
     let mut stats = Stats::default();
 
     'chunks: for start in (0..total).step_by(CHUNK) {
@@ -155,7 +179,10 @@ fn run(args: &Args) -> Result<Stats, String> {
             eprintln!("  {start}/{total}");
         }
         let end = (start + CHUNK).min(total);
-        let outcomes: Vec<Converted> = (start..end).into_par_iter().map(|n| convert(&db, n, args)).collect();
+        let outcomes: Vec<Converted> = (start..end)
+            .into_par_iter()
+            .map(|n| convert(&db, n, args))
+            .collect();
 
         // Written and counted in database order, as a sequential run would.
         for (n, converted) in (start..end).zip(outcomes) {
@@ -164,7 +191,9 @@ fn run(args: &Args) -> Result<Stats, String> {
             }
             match converted {
                 Converted::Keep(record) => {
-                    writer.write(&record).map_err(|e| format!("{}: {e}", args.output.display()))?;
+                    writer
+                        .write(&record)
+                        .map_err(|e| format!("{}: {e}", args.output.display()))?;
                     stats.written += 1;
                 }
                 Converted::DecodeError(e) => {
@@ -181,7 +210,9 @@ fn run(args: &Args) -> Result<Stats, String> {
         }
     }
 
-    writer.finish().map_err(|e| format!("{}: {e}", args.output.display()))?;
+    writer
+        .finish()
+        .map_err(|e| format!("{}: {e}", args.output.display()))?;
     Ok(stats)
 }
 
@@ -190,7 +221,9 @@ fn main() -> ExitCode {
         Ok(a) => a,
         Err(e) => {
             eprintln!("error: {e}");
-            eprintln!("usage: scid-convert <database.si5|.si4> <output.oxg> [--min-elo N] [--id-base N] [--limit N]");
+            eprintln!(
+                "usage: scid-convert <database.si5|.si4> <output.oxg> [--min-elo N] [--id-base N] [--limit N]"
+            );
             return ExitCode::from(2);
         }
     };

@@ -55,9 +55,7 @@ def dense_legal(slots: torch.Tensor) -> torch.Tensor:
     return legal.scatter_(1, slots.clamp(min=0), slots >= 0)
 
 
-def net_outputs(
-    model: torch.nn.Module, planes: torch.Tensor, slots: torch.Tensor
-) -> tuple[torch.Tensor, torch.Tensor]:
+def net_outputs(model: torch.nn.Module, planes: torch.Tensor, slots: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """(per-move logits (..., N, MAX_MOVES) with -inf padding, value logits (..., N, 3)) for float planes
     and padded legal indices. A LoopNet in training mode returns every iteration on a leading axis."""
     logits, value, _ = model(planes, dense_legal(slots))
@@ -294,4 +292,3 @@ def play_games(
                 still.append(i)
         active = still
     return trajs
-

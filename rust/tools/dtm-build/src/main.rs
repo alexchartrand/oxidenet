@@ -35,7 +35,8 @@ fn parse_args() -> Result<Args, String> {
             _ if arg.starts_with("--") => return Err(format!("unknown option {arg}")),
             _ if output.is_none() => output = Some(PathBuf::from(arg)),
             _ => {
-                let m = Material::parse(&arg).ok_or_else(|| format!("{arg}: not a pawnless endgame like KQvKR"))?;
+                let m = Material::parse(&arg)
+                    .ok_or_else(|| format!("{arg}: not a pawnless endgame like KQvKR"))?;
                 if m.piece_count() > MAX_PIECES {
                     return Err(format!("{arg}: more than {MAX_PIECES} pieces"));
                 }
@@ -50,7 +51,11 @@ fn parse_args() -> Result<Args, String> {
     if endgames.is_empty() {
         endgames = Material::all(MAX_PIECES);
     }
-    Ok(Args { output, endgames, force })
+    Ok(Args {
+        output,
+        endgames,
+        force,
+    })
 }
 
 /// `endgames` plus everything they reach by captures, smallest first.
@@ -84,7 +89,9 @@ fn run(args: Args) -> Result<(), String> {
         tb.build(m);
         let table = tb.table(m).expect("just built");
         let path = args.output.join(table.file_name());
-        table.save(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        table
+            .save(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         println!(
             "{:<6}  {:6.1}s  longest mate: white to move {:>3} moves, black to move {:>3} moves",
             m.to_string(),

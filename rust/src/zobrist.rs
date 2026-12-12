@@ -72,7 +72,12 @@ impl ZobristRandoms {
         }
 
         let side = splitmix64(&mut state);
-        Self { pieces, castling, ep_file, side }
+        Self {
+            pieces,
+            castling,
+            ep_file,
+            side,
+        }
     }
 
     pub fn piece(&self, piece: Piece, sq: Square) -> u64 {

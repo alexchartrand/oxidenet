@@ -67,7 +67,9 @@ class LineArrays:
         )
 
     def __getitem__(self, i) -> LineArrays:
-        child = (None,) * 3 if self.child_slot is None else (self.child_slot[i], self.child_value[i], self.child_result[i])
+        child = (
+            (None,) * 3 if self.child_slot is None else (self.child_slot[i], self.child_value[i], self.child_result[i])
+        )
         reply = None if self.reply_prob is None else self.reply_prob[i]
         return LineArrays(
             self.planes[i], self.root_move[i], self.valid[i], self.result[i], self.value[i], self.branch, reply, *child

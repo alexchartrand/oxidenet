@@ -3,17 +3,17 @@
 pub mod bitboard;
 pub mod board;
 pub mod dataset;
-pub mod endgame;
 pub mod encode;
+pub mod endgame;
 pub mod game;
 pub mod gamefile;
-pub mod types;
-pub mod zobrist;
 mod magic;
 pub mod move_generator;
 pub mod pgn;
-pub mod tablebase;
 mod python;
+pub mod tablebase;
+pub mod types;
+pub mod zobrist;
 
 use pyo3::prelude::*;
 

@@ -107,7 +107,12 @@ def bucket_label(lo: int, hi: int) -> str:
 
 
 def report(puzzles: list[Puzzle], solved: list[bool]) -> str:
-    lines = [f"Solved {sum(solved)}/{len(solved)} = {100 * sum(solved) / len(solved):.1f}%", "", "| Rating | Puzzles | Solved |", "|---|---|---|"]
+    lines = [
+        f"Solved {sum(solved)}/{len(solved)} = {100 * sum(solved) / len(solved):.1f}%",
+        "",
+        "| Rating | Puzzles | Solved |",
+        "|---|---|---|",
+    ]
     for lo, hi in BUCKETS:
         hits = [s for p, s in zip(puzzles, solved) if lo <= p.rating < hi]
         if hits:
@@ -146,8 +151,10 @@ def main(argv: list[str] | None = None) -> int:
     for first in range(0, len(puzzles), args.batch):
         chunk = puzzles[first : first + args.batch]
         solved += solve_all(engine, [(p.fen, p.moves) for p in chunk])
-        print(f"{len(solved)}/{len(puzzles)}: {100 * sum(solved) / len(solved):.1f}% "
-              f"({time.monotonic() - start:.0f}s)", file=sys.stderr)
+        print(
+            f"{len(solved)}/{len(puzzles)}: {100 * sum(solved) / len(solved):.1f}% ({time.monotonic() - start:.0f}s)",
+            file=sys.stderr,
+        )
 
     if args.out is not None:
         with open(args.out, "w", newline="") as f:

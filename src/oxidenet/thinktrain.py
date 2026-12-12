@@ -338,7 +338,10 @@ def load(args: argparse.Namespace) -> tuple[ThinkNet, dict]:
     elif ckpt_args.get("model") == "thinknet":
         model = build_model(ckpt_args)
         model.load_state_dict(ckpt["model"])
-        model_args = {k: ckpt_args[k] for k in ("model", "dim", "heads", "enc_layers", "loop_layers", "reader_layers", "prior_iterations")}
+        model_args = {
+            k: ckpt_args[k]
+            for k in ("model", "dim", "heads", "enc_layers", "loop_layers", "reader_layers", "prior_iterations")
+        }
         model_args.update(lines=args.lines, line_depth=args.line_depth)
     else:
         raise SystemExit(f"--init-from needs a LoopNet or ThinkNet checkpoint, not {ckpt_args.get('model', 'mlp')!r}")
@@ -379,7 +382,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     t.add_argument("--tau", type=float, default=0.05, help="policy target softmax(q_backup / tau)")
     t.add_argument("--target-prior", action="store_true", help="policy target prior * exp(q_backup / tau)")
     t.add_argument(
-        "--value-target", choices=["max", "mean"], default="max", help="z: max of q_backup, or its mean under the policy target"
+        "--value-target",
+        choices=["max", "mean"],
+        default="max",
+        help="z: max of q_backup, or its mean under the policy target",
     )
     t.add_argument("--freeze-prior", type=int, default=0, help="first generations that train the reader only")
     t.add_argument("--repetition", type=int, default=2, help="a line repeating a position this often is a draw")
@@ -393,7 +399,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     t.add_argument("--human-weight", type=float, default=0.1, help="anchor: prior on the human move")
     t.add_argument("--result-weight", type=float, default=0.1, help="anchor: prior value on the game result")
     t.add_argument(
-        "--anchor-batch", type=int, default=0, help="fresh OTB positions per step for the two anchors (0: the batch's roots)"
+        "--anchor-batch",
+        type=int,
+        default=0,
+        help="fresh OTB positions per step for the two anchors (0: the batch's roots)",
     )
     t.add_argument("--no-puzzle-value", action="store_true", help="puzzle roots train the policies, not the values")
     t.add_argument("--puzzle-weight", type=float, default=0.0, help="final policy on the puzzle solution move")
@@ -426,9 +435,7 @@ def main(argv: list[str] | None = None) -> None:
     print(f"{sum(p.numel() for p in model.parameters()):,} parameters, writing to {out}", flush=True)
 
     otb = OtbRoots(args.data, min_elo=args.min_elo, split="train", val_fraction=args.val_fraction, min_ply=args.min_ply)
-    puzzles = (
-        puzzle_roots(args.puzzles, args.puzzle_limit or None) if args.puzzles and args.puzzle_fraction > 0 else []
-    )
+    puzzles = puzzle_roots(args.puzzles, args.puzzle_limit or None) if args.puzzles and args.puzzle_fraction > 0 else []
     val_roots = OtbRoots(
         args.data, min_elo=args.min_elo, split="val", val_fraction=args.val_fraction, min_ply=args.min_ply
     ).sample(args.eval_roots, np.random.default_rng(12345))
@@ -454,7 +461,9 @@ def main(argv: list[str] | None = None) -> None:
 
     def record(row: dict[str, float]) -> None:
         with open(out / "metrics.jsonl", "a") as f:
-            f.write(json.dumps({k: (None if isinstance(v, float) and math.isnan(v) else v) for k, v in row.items()}) + "\n")
+            f.write(
+                json.dumps({k: (None if isinstance(v, float) and math.isnan(v) else v) for k, v in row.items()}) + "\n"
+            )
         print(summary(row), flush=True)
 
     if args.eval_every:

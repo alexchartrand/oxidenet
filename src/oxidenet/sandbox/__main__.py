@@ -318,7 +318,9 @@ def main(argv: list[str] | None = None) -> None:
     eval_rng = random.Random(12345)
     value_set = [(eg, f, d) for eg in endgames for f, d in random_positions(tb, eg, args.eval_value, eval_rng)]
     mate_set = [
-        (eg, f, d) for eg in endgames for f, d in random_positions(tb, eg, args.eval_mate, eval_rng, attacker_to_move=True)
+        (eg, f, d)
+        for eg in endgames
+        for f, d in random_positions(tb, eg, args.eval_mate, eval_rng, attacker_to_move=True)
     ]
 
     buffer = ReplayBuffer(args.buffer_generations)
@@ -396,7 +398,13 @@ def main(argv: list[str] | None = None) -> None:
         model.eval()
         t_train = time.time() - t0 - t_play
 
-        row: dict[str, float] = {"generation": gen, "max_start_dtm": max_dtm or 0, **selfplay_stats(trajs), "samples": len(samples), "buffer": len(buffer)}
+        row: dict[str, float] = {
+            "generation": gen,
+            "max_start_dtm": max_dtm or 0,
+            **selfplay_stats(trajs),
+            "samples": len(samples),
+            "buffer": len(buffer),
+        }
         steps = max(args.train_steps, 1)
         row.update({k: v / steps for k, v in sums.items()})
         if args.eval_every and gen % args.eval_every == 0:
@@ -410,7 +418,14 @@ def main(argv: list[str] | None = None) -> None:
                     (
                         name,
                         thinker_chooser(
-                            model, args.lines, args.line_depth, args.repetition, memory, args.device, args.branch, args.wide
+                            model,
+                            args.lines,
+                            args.line_depth,
+                            args.repetition,
+                            memory,
+                            args.device,
+                            args.branch,
+                            args.wide,
                         ),
                     )
                     for name, memory in (("thinker", "normal"), ("thinker_nomem", "none"))
@@ -425,7 +440,9 @@ def main(argv: list[str] | None = None) -> None:
             out / f"gen-{gen:03d}.pt",
         )
         with open(out / "metrics.jsonl", "a") as f:
-            f.write(json.dumps({k: (None if isinstance(v, float) and math.isnan(v) else v) for k, v in row.items()}) + "\n")
+            f.write(
+                json.dumps({k: (None if isinstance(v, float) and math.isnan(v) else v) for k, v in row.items()}) + "\n"
+            )
         print(_summary(row), flush=True)
 
 
@@ -438,7 +455,9 @@ def _summary(row: dict[str, float]) -> str:
         f"loss p {row['policy_loss']:.3f} v {row['value_loss']:.3f}",
     ]
     if "value_sign_acc" in row:
-        parts.append(f"V sign {row['value_sign_acc']:.3f} corr {row['value_corr_win']:.2f}/{row['value_corr_loss']:.2f}")
+        parts.append(
+            f"V sign {row['value_sign_acc']:.3f} corr {row['value_corr_win']:.2f}/{row['value_corr_loss']:.2f}"
+        )
         for name in ("policy", "lookahead", "thinker", "thinker_nomem"):
             if f"{name}/mate_rate" not in row:
                 continue

@@ -16,10 +16,18 @@ use crate::types::Square;
 /// One step along a ray. The `Bitboard` shifts already stop at the board edge.
 type Step = fn(Bitboard) -> Bitboard;
 
-pub(crate) const ROOK_STEPS: [Step; 4] =
-    [Bitboard::north, Bitboard::south, Bitboard::east, Bitboard::west];
-pub(crate) const BISHOP_STEPS: [Step; 4] =
-    [Bitboard::north_east, Bitboard::north_west, Bitboard::south_east, Bitboard::south_west];
+pub(crate) const ROOK_STEPS: [Step; 4] = [
+    Bitboard::north,
+    Bitboard::south,
+    Bitboard::east,
+    Bitboard::west,
+];
+pub(crate) const BISHOP_STEPS: [Step; 4] = [
+    Bitboard::north_east,
+    Bitboard::north_west,
+    Bitboard::south_east,
+    Bitboard::south_west,
+];
 
 /// Magic lookup parameters for one square.
 #[derive(Clone, Copy, Default)]
@@ -36,7 +44,12 @@ struct Magic {
 impl Magic {
     fn new(sq: Square, steps: &[Step; 4], magic: u64, offset: usize) -> Self {
         let mask = relevant_blockers(sq, steps);
-        Self { mask, magic, shift: 64 - mask.count(), offset }
+        Self {
+            mask,
+            magic,
+            shift: 64 - mask.count(),
+            offset,
+        }
     }
 
     /// Number of table slots this square needs.
@@ -85,7 +98,12 @@ impl SliderAttacks {
         let mut magics = [Magic::default(); 64];
         let mut offset = 0;
         for (i, magic) in magics.iter_mut().enumerate() {
-            *magic = Magic::new(Square::new_unchecked(i as u8), steps, magic_numbers[i], offset);
+            *magic = Magic::new(
+                Square::new_unchecked(i as u8),
+                steps,
+                magic_numbers[i],
+                offset,
+            );
             offset += magic.table_size();
         }
 

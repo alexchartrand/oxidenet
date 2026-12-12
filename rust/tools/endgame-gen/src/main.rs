@@ -31,8 +31,9 @@ use oxidenet::gamefile::GameWriter;
 use oxidenet::pgn::Outcome;
 use oxidenet::tablebase::{MAX_PIECES, Material, Tablebase};
 
-const DEFAULT_ENDGAMES: [&str; 11] =
-    ["KQvK", "KRvK", "KBBvK", "KBNvK", "KRRvK", "KQQvK", "KQvKR", "KRvKB", "KRvKN", "KQvKB", "KQvKN"];
+const DEFAULT_ENDGAMES: [&str; 11] = [
+    "KQvK", "KRvK", "KBBvK", "KBNvK", "KRRvK", "KQQvK", "KQvKR", "KRvKB", "KRvKN", "KQvKB", "KQvKN",
+];
 
 struct Args {
     tablebases: PathBuf,
@@ -62,7 +63,8 @@ fn parse_args() -> Result<Args, String> {
             _ if arg.starts_with("--") => return Err(format!("unknown option {arg}")),
             _ if paths.len() < 2 => paths.push(PathBuf::from(arg)),
             _ => {
-                let m = Material::parse(&arg).ok_or_else(|| format!("{arg}: not a pawnless endgame like KQvKR"))?;
+                let m = Material::parse(&arg)
+                    .ok_or_else(|| format!("{arg}: not a pawnless endgame like KQvKR"))?;
                 if m.piece_count() > MAX_PIECES {
                     return Err(format!("{arg}: more than {MAX_PIECES} pieces"));
                 }
@@ -77,9 +79,19 @@ fn parse_args() -> Result<Args, String> {
         .try_into()
         .map_err(|_| "expected <tablebase-dir> <output.oxg> [ENDGAME...] [--games N] [--seed S] [--long-mates]")?;
     if endgames.is_empty() {
-        endgames = DEFAULT_ENDGAMES.iter().map(|n| Material::parse(n).expect("valid name")).collect();
+        endgames = DEFAULT_ENDGAMES
+            .iter()
+            .map(|n| Material::parse(n).expect("valid name"))
+            .collect();
     }
-    Ok(Args { tablebases, output, endgames, games, seed, long_mates })
+    Ok(Args {
+        tablebases,
+        output,
+        endgames,
+        games,
+        seed,
+        long_mates,
+    })
 }
 
 #[derive(Default)]
@@ -91,19 +103,30 @@ struct Stats {
 }
 
 fn run(args: Args) -> Result<(), String> {
-    let tb = Tablebase::load_dir(&args.tablebases).map_err(|e| format!("{}: {e}", args.tablebases.display()))?;
+    let tb = Tablebase::load_dir(&args.tablebases)
+        .map_err(|e| format!("{}: {e}", args.tablebases.display()))?;
     let starts = args
         .endgames
         .iter()
         .map(|&m| {
-            let starts = if args.long_mates { Starts::by_mate_length(&tb, m) } else { Starts::uniform(&tb, m) };
-            starts.ok_or_else(|| format!("no {m} table in {} (build it with dtm-build)", args.tablebases.display()))
+            let starts = if args.long_mates {
+                Starts::by_mate_length(&tb, m)
+            } else {
+                Starts::uniform(&tb, m)
+            };
+            starts.ok_or_else(|| {
+                format!(
+                    "no {m} table in {} (build it with dtm-build)",
+                    args.tablebases.display()
+                )
+            })
         })
         .collect::<Result<Vec<_>, _>>()?;
 
     let start = Instant::now();
     let mut rng = Rng::new(args.seed);
-    let mut out = GameWriter::create(&args.output).map_err(|e| format!("{}: {e}", args.output.display()))?;
+    let mut out =
+        GameWriter::create(&args.output).map_err(|e| format!("{}: {e}", args.output.display()))?;
     let mut stats: Vec<Stats> = args.endgames.iter().map(|_| Stats::default()).collect();
     for id in 0..args.games {
         let k = (id % args.endgames.len() as u64) as usize;
@@ -111,16 +134,21 @@ fn run(args: Args) -> Result<(), String> {
         let rec = random_game(&tb, &starts[k], id, &mut rng)
             .map_err(|e| format!("{m}: {e}"))?
             .ok_or_else(|| format!("{m}: no won position found"))?;
-        out.write(&rec).map_err(|e| format!("{}: {e}", args.output.display()))?;
+        out.write(&rec)
+            .map_err(|e| format!("{}: {e}", args.output.display()))?;
         let s = &mut stats[k];
         s.games += 1;
         s.plies += rec.moves.len() as u64;
         s.longest = s.longest.max(rec.moves.len());
         s.white_wins += u64::from(rec.outcome == Outcome::WhiteWins);
     }
-    out.finish().map_err(|e| format!("{}: {e}", args.output.display()))?;
+    out.finish()
+        .map_err(|e| format!("{}: {e}", args.output.display()))?;
 
-    println!("{:<6}  {:>8}  {:>10}  {:>11}  {:>10}", "", "games", "avg plies", "max plies", "white wins");
+    println!(
+        "{:<6}  {:>8}  {:>10}  {:>11}  {:>10}",
+        "", "games", "avg plies", "max plies", "white wins"
+    );
     for (m, s) in args.endgames.iter().zip(&stats) {
         println!(
             "{:<6}  {:>8}  {:>10.1}  {:>11}  {:>9.0}%",

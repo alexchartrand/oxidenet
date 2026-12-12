@@ -90,8 +90,18 @@ def test_root_samples_and_losses(oxg: Path, loopnet: Path, branch_backup: str) -
     roots = OtbRoots(oxg, min_elo=0, split="train", val_fraction=0.5, min_ply=2).sample(6, np.random.default_rng(1))
     roots.append(Root(Game("6k1/p4ppp/8/8/8/8/p7/1RR3K1 w - - 0 1"), "b1b8", 0.0, PUZZLE))
     samples = root_samples(
-        model, roots, lines=2, depth=2, branch=2, wide=True, gamma=1.0, tau=0.05, branch_backup=branch_backup,
-        repetition=2, device="cpu", chunk=4,
+        model,
+        roots,
+        lines=2,
+        depth=2,
+        branch=2,
+        wide=True,
+        gamma=1.0,
+        tau=0.05,
+        branch_backup=branch_backup,
+        repetition=2,
+        device="cpu",
+        chunk=4,
     )
     assert len(samples) == 7 and samples.line_move.shape == (7, 4)
     np.testing.assert_allclose(samples.backup_policy.sum(1), 1, rtol=1e-5)
@@ -182,10 +192,41 @@ def test_main_runs_and_continues(tmp_path: Path, oxg: Path, loopnet: Path) -> No
     puzzles = tmp_path / "puzzles.csv"
     puzzles.write_text(PUZZLES)
     out = tmp_path / "run"
-    common = ["--data", str(oxg), "--min-elo", "0", "--val-fraction", "0.5", "--min-ply", "2", "--roots", "8",
-              "--train-steps", "2", "--batch-size", "4", "--eval-roots", "4", "--lines", "2", "--line-depth", "2",
-              "--branch", "2", "--branch-backup", "mean", "--wide", "--puzzles", str(puzzles),
-              "--puzzle-fraction", "0.25", "--eval-puzzles", str(puzzles), "--puzzle-weight", "0.5"]
+    common = [
+        "--data",
+        str(oxg),
+        "--min-elo",
+        "0",
+        "--val-fraction",
+        "0.5",
+        "--min-ply",
+        "2",
+        "--roots",
+        "8",
+        "--train-steps",
+        "2",
+        "--batch-size",
+        "4",
+        "--eval-roots",
+        "4",
+        "--lines",
+        "2",
+        "--line-depth",
+        "2",
+        "--branch",
+        "2",
+        "--branch-backup",
+        "mean",
+        "--wide",
+        "--puzzles",
+        str(puzzles),
+        "--puzzle-fraction",
+        "0.25",
+        "--eval-puzzles",
+        str(puzzles),
+        "--puzzle-weight",
+        "0.5",
+    ]
     main(["--init-from", str(loopnet), "--out", str(out), "--generations", "2", "--reader-layers", "1", *common])
     rows = [json.loads(line) for line in (out / "metrics.jsonl").read_text().splitlines()]
     assert [r["generation"] for r in rows] == [0, 1, 2]  # generation 0: before training
@@ -202,7 +243,9 @@ def test_main_runs_and_continues(tmp_path: Path, oxg: Path, loopnet: Path) -> No
 def test_build_puzzle_set(tmp_path: Path) -> None:
     import importlib.util
 
-    spec = importlib.util.spec_from_file_location("build_puzzle_set", Path(__file__).parents[1] / "scripts/build_puzzle_set.py")
+    spec = importlib.util.spec_from_file_location(
+        "build_puzzle_set", Path(__file__).parents[1] / "scripts/build_puzzle_set.py"
+    )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 

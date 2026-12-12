@@ -92,7 +92,10 @@ impl GameRecord {
     pub fn replay(&self, mut f: impl FnMut(&Game, Move)) {
         let mut game = self.start();
         for &mv in &self.moves {
-            debug_assert!(game.legal_moves().contains(&mv), "illegal move {mv} in record");
+            debug_assert!(
+                game.legal_moves().contains(&mv),
+                "illegal move {mv} in record"
+            );
             f(&game, mv);
             game.make_move(mv);
         }
@@ -119,12 +122,19 @@ pub struct RecordRef<'a> {
 
 impl RecordRef<'_> {
     pub fn moves(&self) -> impl ExactSizeIterator<Item = Move> + '_ {
-        self.move_bytes.as_chunks::<2>().0.iter().map(|&b| Move::from_bits(u16::from_le_bytes(b)))
+        self.move_bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| Move::from_bits(u16::from_le_bytes(b)))
     }
 
     /// Move number `ply` (0-based). Panics if `ply >= header.plies`.
     pub fn move_at(&self, ply: usize) -> Move {
-        Move::from_bits(u16::from_le_bytes([self.move_bytes[2 * ply], self.move_bytes[2 * ply + 1]]))
+        Move::from_bits(u16::from_le_bytes([
+            self.move_bytes[2 * ply],
+            self.move_bytes[2 * ply + 1],
+        ]))
     }
 
     pub fn start(&self) -> io::Result<Game> {
@@ -173,7 +183,11 @@ impl<W: Write> GameWriter<W> {
         header[10..12].copy_from_slice(&rec.white_elo.to_le_bytes());
         header[12..14].copy_from_slice(&rec.black_elo.to_le_bytes());
         header[14] = outcome_to_u8(rec.outcome);
-        header[15] = if rec.start_fen.is_some() { FLAG_CUSTOM_START } else { 0 };
+        header[15] = if rec.start_fen.is_some() {
+            FLAG_CUSTOM_START
+        } else {
+            0
+        };
         self.out.write_all(&header)?;
 
         if let Some(fen) = &rec.start_fen {
@@ -309,7 +323,11 @@ impl GameFile {
             None
         };
         let move_bytes = &self.data[cur..cur + header.plies * 2];
-        Ok(RecordRef { header, start_fen, move_bytes })
+        Ok(RecordRef {
+            header,
+            start_fen,
+            move_bytes,
+        })
     }
 
     /// Decodes game `i`. Panics if `i >= len()`.
@@ -358,7 +376,10 @@ mod tests {
     fn round_trip() {
         let games = [
             record("1. f3 e5 2. g4 Qh4# 0-1", 7),
-            record("[FEN \"4k3/8/8/8/8/8/4P3/4K3 w - - 0 1\"]\n\n1. e4 Kd7 1/2-1/2", 8),
+            record(
+                "[FEN \"4k3/8/8/8/8/8/4P3/4K3 w - - 0 1\"]\n\n1. e4 Kd7 1/2-1/2",
+                8,
+            ),
             record("*", 9),
         ];
         let mut w = GameWriter::new(Vec::new()).unwrap();
@@ -381,7 +402,10 @@ mod tests {
         let rec = record("1. e4 e5 2. Nf3 *", 1);
         let mut seen = Vec::new();
         rec.replay(|pos, mv| seen.push((pos.ply(), mv.to_string())));
-        assert_eq!(seen, [(0, "e2e4".into()), (1, "e7e5".into()), (2, "g1f3".into())]);
+        assert_eq!(
+            seen,
+            [(0, "e2e4".into()), (1, "e7e5".into()), (2, "g1f3".into())]
+        );
     }
 
     #[test]

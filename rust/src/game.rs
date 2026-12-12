@@ -7,7 +7,7 @@ use std::fmt;
 
 use crate::bitboard::Bitboard;
 use crate::board::Board;
-use crate::move_generator::{MoveList, MOVE_GEN};
+use crate::move_generator::{MOVE_GEN, MoveList};
 use crate::types::{Color, Piece, PieceKind, Square};
 use crate::zobrist::ZOBRIST;
 
@@ -96,7 +96,11 @@ impl Move {
             PieceKind::Queen => 3,
             _ => panic!("promotion to a pawn or king"),
         };
-        let base = if capture { Self::PROMOTION_CAPTURE } else { Self::PROMOTION };
+        let base = if capture {
+            Self::PROMOTION_CAPTURE
+        } else {
+            Self::PROMOTION
+        };
         Self::new(from, to, base | piece)
     }
 
@@ -235,8 +239,15 @@ const CASTLING_KEEP: [u8; 64] = {
 /// Rook (from, to) squares for a castling move.
 fn castling_rook_squares(mv: Move) -> (Square, Square) {
     let rank = mv.from().rank() * 8;
-    let (from_file, to_file) = if mv.flag() == Move::KING_CASTLE { (7, 5) } else { (0, 3) };
-    (Square::new_unchecked(rank + from_file), Square::new_unchecked(rank + to_file))
+    let (from_file, to_file) = if mv.flag() == Move::KING_CASTLE {
+        (7, 5)
+    } else {
+        (0, 3)
+    };
+    (
+        Square::new_unchecked(rank + from_file),
+        Square::new_unchecked(rank + to_file),
+    )
 }
 
 /// Position state beyond piece placement.
@@ -299,13 +310,22 @@ impl Game {
     pub fn from_parts(board: Board, mut state: State) -> Self {
         state.castling &= 0b1111;
         let key = ZOBRIST.hash(&board, &state);
-        Self { board, state, key, history: Vec::new() }
+        Self {
+            board,
+            state,
+            key,
+            history: Vec::new(),
+        }
     }
 
     pub fn from_fen(fen: &str) -> Result<Self, FenError> {
         let mut fields = fen.split_whitespace();
-        let placement = fields.next().ok_or(FenError::MissingField("piece placement"))?;
-        let side = fields.next().ok_or(FenError::MissingField("side to move"))?;
+        let placement = fields
+            .next()
+            .ok_or(FenError::MissingField("piece placement"))?;
+        let side = fields
+            .next()
+            .ok_or(FenError::MissingField("side to move"))?;
         let castling = fields.next().ok_or(FenError::MissingField("castling"))?;
         let ep = fields.next().ok_or(FenError::MissingField("en passant"))?;
         let halfmove = fields.next().unwrap_or("0");
@@ -351,7 +371,13 @@ impl Game {
             .parse()
             .map_err(|_| FenError::Counter(fullmove.to_string()))?;
 
-        let state = State { side_to_move, castling: rights, ep_square, halfmove_clock, fullmove_number };
+        let state = State {
+            side_to_move,
+            castling: rights,
+            ep_square,
+            halfmove_clock,
+            fullmove_number,
+        };
         Ok(Self::from_parts(board, state))
     }
 
@@ -540,11 +566,19 @@ impl Game {
     pub fn make_move(&mut self, mv: Move) {
         let z = &ZOBRIST;
         let (from, to) = (mv.from(), mv.to());
-        let piece = self.board.piece_at(from).expect("make_move: no piece on from-square");
+        let piece = self
+            .board
+            .piece_at(from)
+            .expect("make_move: no piece on from-square");
         let us = piece.color;
         let old = self.state;
 
-        let mut undo = Undo { mv, captured: None, state: old, key: self.key };
+        let mut undo = Undo {
+            mv,
+            captured: None,
+            state: old,
+            key: self.key,
+        };
 
         // Strip the state-dependent parts of the key; re-added at the end.
         self.key ^= z.castling(old.castling);
@@ -559,7 +593,9 @@ impl Game {
             } else {
                 to
             };
-            let victim = self.take(capture_sq).expect("make_move: capture of an empty square");
+            let victim = self
+                .take(capture_sq)
+                .expect("make_move: capture of an empty square");
             undo.captured = Some((victim, capture_sq));
         }
 
@@ -574,7 +610,9 @@ impl Game {
         // Castling: bring the rook across.
         if mv.is_castle() {
             let (rook_from, rook_to) = castling_rook_squares(mv);
-            let rook = self.take(rook_from).expect("make_move: castling without a rook");
+            let rook = self
+                .take(rook_from)
+                .expect("make_move: castling without a rook");
             self.place(rook, rook_to);
         }
 
@@ -618,7 +656,10 @@ impl Game {
 
         let moved = b.remove(mv.to()).expect("unmake_move: to-square empty");
         let original = if mv.promotion_piece().is_some() {
-            Piece { color: moved.color, kind: PieceKind::Pawn }
+            Piece {
+                color: moved.color,
+                kind: PieceKind::Pawn,
+            }
         } else {
             moved
         };
@@ -679,7 +720,11 @@ mod tests {
     fn play(game: &mut Game, moves: &str) {
         for m in moves.split_whitespace() {
             game.play_uci(m).unwrap_or_else(|e| panic!("{e}"));
-            assert_eq!(game.key(), ZOBRIST.hash(game.board(), game.state()), "key drift after {m}");
+            assert_eq!(
+                game.key(),
+                ZOBRIST.hash(game.board(), game.state()),
+                "key drift after {m}"
+            );
         }
     }
 
@@ -783,7 +828,10 @@ mod tests {
 
         // Double check: knight d6 and rook e1 against the e8 king.
         let g = Game::from_fen("4k3/8/3N4/8/8/8/8/4R1K1 b - - 0 1").unwrap();
-        assert_eq!(g.checkers(), Bitboard::from_squares(&[Square::D6, Square::E1]));
+        assert_eq!(
+            g.checkers(),
+            Bitboard::from_squares(&[Square::D6, Square::E1])
+        );
 
         // Pawn check, and checks only count against the side to move.
         let g = Game::from_fen("8/8/8/3k4/4P3/8/8/4K3 b - - 0 1").unwrap();
@@ -799,7 +847,12 @@ mod tests {
         assert!(m.is_double_push() && !m.is_capture() && m.promotion_piece().is_none());
         assert_eq!(std::mem::size_of::<Move>(), 2);
 
-        for kind in [PieceKind::Knight, PieceKind::Bishop, PieceKind::Rook, PieceKind::Queen] {
+        for kind in [
+            PieceKind::Knight,
+            PieceKind::Bishop,
+            PieceKind::Rook,
+            PieceKind::Queen,
+        ] {
             for capture in [false, true] {
                 let m = Move::promotion(Square::B7, Square::A8, kind, capture);
                 assert_eq!(m.promotion_piece(), Some(kind));
@@ -818,7 +871,10 @@ mod tests {
         assert_eq!(g.parse_uci("e1g1").unwrap().flag(), Move::KING_CASTLE);
         assert_eq!(g.parse_uci("e1c1").unwrap().flag(), Move::QUEEN_CASTLE);
         assert_eq!(g.parse_uci("e5d6").unwrap().flag(), Move::EN_PASSANT);
-        assert_eq!(g.parse_uci("b7a8q").unwrap().flag(), Move::PROMOTION_CAPTURE | 3);
+        assert_eq!(
+            g.parse_uci("b7a8q").unwrap().flag(),
+            Move::PROMOTION_CAPTURE | 3
+        );
         assert_eq!(g.parse_uci("b7b8n").unwrap().flag(), Move::PROMOTION);
         assert_eq!(g.parse_uci("a1a8").unwrap().flag(), Move::CAPTURE);
         assert_eq!(g.parse_uci("e5e6").unwrap().flag(), Move::QUIET);
@@ -833,7 +889,11 @@ mod tests {
         for s in ["", "e2", "e2e9", "e7e8k", "e7e8qq", "b7b8"] {
             let err = g.parse_uci(s).unwrap_err();
             let expected_illegal = s == "b7b8"; // well-formed, but a promotion piece is required
-            assert_eq!(matches!(err, MoveError::Illegal(_)), expected_illegal, "{s:?}");
+            assert_eq!(
+                matches!(err, MoveError::Illegal(_)),
+                expected_illegal,
+                "{s:?}"
+            );
         }
         assert!(matches!(g.parse_uci("a2a3"), Err(MoveError::Illegal(_)))); // empty square
         assert!(matches!(g.parse_uci("e8e7"), Err(MoveError::Illegal(_)))); // not our piece
@@ -855,15 +915,15 @@ mod tests {
     #[test]
     fn insufficient_material() {
         for (fen, expected) in [
-            ("4k3/8/8/8/8/8/8/4K3 w - - 0 1", true),     // K v K
-            ("4k3/8/8/8/8/8/8/4KN2 w - - 0 1", true),    // K+N v K
-            ("4k3/8/8/8/8/8/8/4KB2 w - - 0 1", true),    // K+B v K
-            ("4kb2/8/8/8/8/8/8/2B1K3 w - - 0 1", true),  // bishops on same color (c1, f8)
+            ("4k3/8/8/8/8/8/8/4K3 w - - 0 1", true),      // K v K
+            ("4k3/8/8/8/8/8/8/4KN2 w - - 0 1", true),     // K+N v K
+            ("4k3/8/8/8/8/8/8/4KB2 w - - 0 1", true),     // K+B v K
+            ("4kb2/8/8/8/8/8/8/2B1K3 w - - 0 1", true),   // bishops on same color (c1, f8)
             ("4k1b1/8/8/8/8/8/8/2B1K3 w - - 0 1", false), // opposite colors (c1, g8)
-            ("4k3/8/8/8/8/8/8/3NKN2 w - - 0 1", false),  // two knights
-            ("4kn2/8/8/8/8/8/8/4KB2 w - - 0 1", false),  // knight v bishop
-            ("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1", false),  // pawn
-            ("4k3/8/8/8/8/8/8/R3K3 w - - 0 1", false),   // rook
+            ("4k3/8/8/8/8/8/8/3NKN2 w - - 0 1", false),   // two knights
+            ("4kn2/8/8/8/8/8/8/4KB2 w - - 0 1", false),   // knight v bishop
+            ("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1", false),   // pawn
+            ("4k3/8/8/8/8/8/8/R3K3 w - - 0 1", false),    // rook
         ] {
             let g = Game::from_fen(fen).unwrap();
             assert_eq!(g.is_insufficient_material(), expected, "{fen}");

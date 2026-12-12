@@ -48,7 +48,9 @@ def backups(model, games: list[Game], args: argparse.Namespace) -> list[tuple[np
             model, batch, args.lines, args.depth, LINE_REPETITION, args.device, root_logits=logits, branch=args.branch
         )
         for g, e in enumerate(expansions):
-            q = line_backup(e.q, e.slots, la.root_move[g], la.valid[g], la.value[g], 1.0, la.reply_prob[g], args.branch_backup)
+            q = line_backup(
+                e.q, e.slots, la.root_move[g], la.valid[g], la.value[g], 1.0, la.reply_prob[g], args.branch_backup
+            )
             mates = bool((e.terminal & (e.child_values == -1)).any())
             out.append((logits[g, : len(e.moves)], q, float(values[g]), mates))
         print(f"{len(out)}/{len(games)}", end="\r", flush=True)
@@ -116,10 +118,14 @@ def main(argv: list[str] | None = None) -> None:
             "puzzles": float(solved.mean()), "human_top1": float(np.mean(top1)), "human_ce": float(np.mean(ce)),
             "kl_prior": float(np.mean(kl)), "z_max_bias": float(np.mean(dmax)), "z_mean_bias": float(np.mean(dmean)),
         }  # fmt: skip
-    print("| Target | Puzzles | Human top-1 | CE human move | KL from prior | z mean - V | z max - V |\n|---|---|---|---|---|---|---|")
+    print(
+        "| Target | Puzzles | Human top-1 | CE human move | KL from prior | z mean - V | z max - V |\n|---|---|---|---|---|---|---|"
+    )
     for name, r in rows.items():
-        print(f"| {name} | {100 * r['puzzles']:.1f}% | {100 * r['human_top1']:.1f}% | {r['human_ce']:.3f} | "
-              f"{r['kl_prior']:.3f} | {r['z_mean_bias']:+.3f} | {r['z_max_bias']:+.3f} |")
+        print(
+            f"| {name} | {100 * r['puzzles']:.1f}% | {100 * r['human_top1']:.1f}% | {r['human_ce']:.3f} | "
+            f"{r['kl_prior']:.3f} | {r['z_mean_bias']:+.3f} | {r['z_max_bias']:+.3f} |"
+        )
     if args.out is not None:
         args.out.write_text(json.dumps({"args": {k: str(v) for k, v in vars(args).items()}, "rows": rows}, indent=1))
 

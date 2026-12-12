@@ -70,7 +70,9 @@ def main(argv: list[str] | None = None) -> None:
 
     rng = random.Random(12345)
     mate_in = [int(n) for n in args.mate_in.split(",")]
-    puzzles = {n: [x for eg in endgames for x in positions_at_dtm(tb, eg, 2 * n - 1, args.positions, rng)] for n in mate_in}
+    puzzles = {
+        n: [x for eg in endgames for x in positions_at_dtm(tb, eg, 2 * n - 1, args.positions, rng)] for n in mate_in
+    }
     mate_set = [
         (eg, f, d)
         for eg in endgames

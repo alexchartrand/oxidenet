@@ -131,8 +131,9 @@ def test_play_games_and_samples(tb: Tablebase) -> None:
 def test_policy_gradient_raises_moves_with_positive_advantage() -> None:
     torch.manual_seed(0)
     model = tiny_net()
-    trajs = play_games(model, [("KQvK", MATE_IN_ONE)] * 2, gamma=GAMMA, act="prior", temperature=1.0,
-                       max_plies=1, rng=random.Random(0))
+    trajs = play_games(
+        model, [("KQvK", MATE_IN_ONE)] * 2, gamma=GAMMA, act="prior", temperature=1.0, max_plies=1, rng=random.Random(0)
+    )
     samples = make_samples(trajs, gamma=GAMMA)
     buffer = ReplayBuffer(generations=1)
     buffer.add(0, samples)
@@ -143,6 +144,7 @@ def test_policy_gradient_raises_moves_with_positive_advantage() -> None:
     def logp_move() -> float:
         with torch.no_grad():
             from oxidenet.sandbox.actor import net_outputs
+
             logits, _ = net_outputs(model.eval(), batch["planes"].float(), batch["slots"])
             return torch.log_softmax(logits, -1)[0, batch["move"][0]].item()
 
@@ -173,9 +175,36 @@ def test_main_runs_a_generation(tmp_path) -> None:
     if not (tables / "KQvK.dtm").exists():
         pytest.skip("no tablebases in output/tablebases (rust/tools/dtm-build)")
     main(
-        ["--tablebases", str(tables), "--endgames", "KQvK", "--out", str(tmp_path), "--generations", "1",
-         "--games", "4", "--max-plies", "10", "--train-steps", "2", "--batch-size", "8", "--dim", "16",
-         "--heads", "2", "--enc-layers", "1", "--eval-value", "5", "--eval-mate", "2", "--eval-max-plies", "6"]
+        [
+            "--tablebases",
+            str(tables),
+            "--endgames",
+            "KQvK",
+            "--out",
+            str(tmp_path),
+            "--generations",
+            "1",
+            "--games",
+            "4",
+            "--max-plies",
+            "10",
+            "--train-steps",
+            "2",
+            "--batch-size",
+            "8",
+            "--dim",
+            "16",
+            "--heads",
+            "2",
+            "--enc-layers",
+            "1",
+            "--eval-value",
+            "5",
+            "--eval-mate",
+            "2",
+            "--eval-max-plies",
+            "6",
+        ]
     )
     row = json.loads((tmp_path / "metrics.jsonl").read_text())
     assert row["generation"] == 1 and "policy/mate_rate" in row and "value_corr_win" in row

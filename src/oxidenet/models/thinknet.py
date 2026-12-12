@@ -73,7 +73,11 @@ class Lines:
 
     def to(self, device: torch.device | str) -> Lines:
         return self._replace(
-            **{f.name: getattr(self, f.name).to(device) for f in fields(self) if isinstance(getattr(self, f.name), torch.Tensor)}
+            **{
+                f.name: getattr(self, f.name).to(device)
+                for f in fields(self)
+                if isinstance(getattr(self, f.name), torch.Tensor)
+            }
         )
 
     def shuffled(self) -> Lines:
