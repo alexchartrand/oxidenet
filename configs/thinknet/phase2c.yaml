@@ -1,0 +1,44 @@
+# Phase 2c, make the reader use its memory (docs/backlog.md): runs/phase2b/b1's settings and seed, which is the baseline.
+# GPU instance, ~40 min per run:
+#   uv run oxidenet train thinknet --config configs/thinknet/phase2c.yaml --init-from runs/best.pt --out runs/phase2c/encoder-q
+# The two other runs:
+#   ... --out runs/phase2c/encoder training.q_weight=0
+#   ... --out runs/phase2c/no-loop model.loop_layers=0 model.prior_iterations=0 model.reader_layers=4
+data:
+  path: data/otb.oxg
+  min_elo: 2100
+  puzzles: data/puzzles-train.csv
+  puzzle_fraction: 0.25
+
+model:
+  lines: 4
+  line_depth: 4
+  reader_input: encoder # the reader doesn't see the prior's refined state
+
+thinking:
+  branch: 1
+  wide: true
+
+targets:
+  keep_prior: true # prior * exp(q / tau)
+  value: mean
+  tau: 0.2
+  branch_backup: mean
+
+training:
+  generations: 10
+  roots: 4096
+  steps: 200
+  batch_size: 128
+  freeze_prior: 2
+  result_weight: 1.0
+  q_weight: 1.0 # the reader also predicts each move's q_backup
+  anchor_batch: 512
+  puzzle_value: false # puzzle roots train the policies only
+  amp: true
+
+evaluation:
+  every: 5
+  roots: 1024
+  puzzles: data/puzzles.csv
+  puzzle_limit: 2000

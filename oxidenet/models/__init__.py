@@ -36,6 +36,7 @@ def build_model(config: MlpConfig | LoopNetConfig | ThinkNetConfig) -> MLP | Loo
             depth=config.line_depth,
             loop_layers=config.loop_layers,
             prior_iterations=config.prior_iterations,
+            reader_input=config.reader_input,
         )
     if isinstance(config, LoopNetConfig):
         return LoopNet(

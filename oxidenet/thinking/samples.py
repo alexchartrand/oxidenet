@@ -72,6 +72,7 @@ FIELDS = (
     "child_result",
     "backup_policy",
     "backup_value",
+    "backup_q",
     "result",
     "source",
 )
@@ -90,7 +91,8 @@ class Samples:
     aligned with the slots (zeros if not recorded). Full width at ply 1 (width W = MAX_MOVES, else 0):
     child_value (N, W) float16 and child_result (N, W) int8, aligned with the slots. The lines' D-ply
     backup (`targets.line_backup`; the 1-ply values without lines): backup_policy (N, MAX_MOVES)
-    float32, softmax(q_backup / tau) (times the prior if `make_samples` is given it), and backup_value (N,) float32, max q_backup. Full-chess roots
+    float32, softmax(q_backup / tau) (times the prior if `make_samples` is given it), backup_value (N,) float32, max q_backup,
+    and backup_q (N, MAX_MOVES) float32, q_backup itself (0 on the padding). Full-chess roots
     (`training.thinknet`; zeros in self-play): result (N,) float32, the game's result for the side to
     move (1 / 0 / -1), and source (N,) int8, where the root comes from (`training.thinknet.OTB` / `PUZZLE`)."""
 
@@ -111,6 +113,7 @@ class Samples:
     child_result: np.ndarray
     backup_policy: np.ndarray
     backup_value: np.ndarray
+    backup_q: np.ndarray
     result: np.ndarray
     source: np.ndarray
 
@@ -138,6 +141,7 @@ class Samples:
                 np.empty((0, 0), np.int8),
                 np.empty((0, MAX_MOVES), np.float32),
                 np.empty(0, np.float32),
+                np.empty((0, MAX_MOVES), np.float32),
                 np.empty(0, np.float32),
                 np.empty(0, np.int8),
             )
@@ -195,9 +199,11 @@ def make_samples(
         policy = np.zeros((T, MAX_MOVES), np.float32)
         budget = np.zeros((T, MAX_MOVES), np.float32)
         backup = np.zeros((T, MAX_MOVES), np.float32)
+        q_table = np.zeros((T, MAX_MOVES), np.float32)
         for row, p in enumerate(traj.positions):
             policy[row, : len(p.q)] = policy_targets(p.q, tau)
             backup[row, : len(p.q)] = backup_p[row]
+            q_table[row, : len(p.q)] = backup_q[row]
             if p.budget_policy is not None:
                 budget[row, : len(p.budget_policy)] = p.budget_policy
         if traj.positions[0].lines is not None:
@@ -237,6 +243,7 @@ def make_samples(
                 child_result=child_result,
                 backup_policy=backup,
                 backup_value=np.array([q.max() for q in backup_q], dtype=np.float32),
+                backup_q=q_table,
                 result=np.zeros(T, np.float32),
                 source=np.zeros(T, np.int8),
             )
@@ -291,6 +298,7 @@ def to_batch(data: Samples, i: np.ndarray) -> dict[str, torch.Tensor]:
         "child_result": torch.from_numpy(data.child_result[i].astype(np.int64)),
         "backup_policy": torch.from_numpy(data.backup_policy[i]),
         "backup_value": torch.from_numpy(data.backup_value[i]),
+        "backup_q": torch.from_numpy(data.backup_q[i]),
         "result": torch.from_numpy(data.result[i]),
         "source": torch.from_numpy(data.source[i].astype(np.int64)),
     }

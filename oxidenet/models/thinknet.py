@@ -11,7 +11,11 @@
             + the root move's token
     optionally every legal move's child (full width at ply 1): its value and result are added to the
         move's token
-    reader transformer over [root squares, root legal moves, memory] ── final policy, final value
+    reader transformer over [root squares, root legal moves, memory] ── final policy, final value, q per move
+
+The reader's root tokens are the prior's final state (`reader_input` "refined") or the encoder's squares and the
+legal moves built from them ("encoder"), which don't hold the prior's conclusion: the final policy is the prior's logits
+plus the reader's correction in both cases.
 
 The network never plays moves itself: `forward(x, legal)` is the prior alone (so code written for
 LoopNet, such as the sandbox's 1-ply expansion, uses it unchanged) and `read(x, legal, lines)` runs the
@@ -89,7 +93,7 @@ class Lines:
         )
 
 
-OPTIONAL_KEYS = ("mem_branch.", "child_value.", "child_result.")
+OPTIONAL_KEYS = ("mem_branch.", "child_value.", "child_result.", "reader_q.")
 """Parameters added after the first ThinkNet runs; zero-initialised (no effect), so older checkpoints
 load without them."""
 
@@ -111,8 +115,13 @@ class ThinkNet(nn.Module):
         max_lines: int = 64,
         max_depth: int = 64,
         max_branch: int = 16,
+        reader_input: str = "refined",
     ) -> None:
         super().__init__()
+        if reader_input not in ("refined", "encoder"):
+            raise ValueError(f"unknown reader input {reader_input!r}")
+        self.reader_input = reader_input
+        """The reader's root tokens: the prior's final state, or the encoder's output (see the module's docstring)."""
         self.lines = lines
         """Default number of root lines K (play and self-play; the reader accepts any K <= max_lines)."""
         self.depth = depth
@@ -141,6 +150,10 @@ class ThinkNet(nn.Module):
         # The reader starts as the identity on the prior: zero corrections to the policy.
         nn.init.zeros_(self.reader_move[1].weight)
         nn.init.zeros_(self.reader_move[1].bias)
+        # Auxiliary: each move's backed-up value. Last, so that the other weights don't depend on it for a given seed.
+        self.reader_q = nn.Sequential(nn.LayerNorm(dim), nn.Linear(dim, 1))
+        nn.init.zeros_(self.reader_q[1].weight)
+        nn.init.zeros_(self.reader_q[1].bias)
 
     # Prior (LoopNet's forward in eval mode, at `prior_iterations`).
 
@@ -155,8 +168,9 @@ class ThinkNet(nn.Module):
         )
 
     def _prior(self, x: torch.Tensor, legal: torch.Tensor):
-        """Square tokens h (encoder output), padded legal moves idx (N, M) and pad mask, the prior's
-        final state z (N, 64 + M, dim), per-move prior logits (N, M) and value logits (N, 3).
+        """Square tokens h (encoder output), padded legal moves idx (N, M) and pad mask, the initial tokens s0
+        (squares and legal moves, from h alone) and the prior's final state z (both (N, 64 + M, dim); the same
+        without iterations), per-move prior logits (N, M) and value logits (N, 3).
         Same computation as `LoopNet.refine` for its last iteration."""
         b = self.base
         h = b.squares(x)
@@ -169,7 +183,7 @@ class ThinkNet(nn.Module):
             for layer in b.loop:
                 z = layer(z, src_key_padding_mask=key_pad)
         logits = b.prior(h).gather(1, idx) + b.move_head(z[:, 64:]).squeeze(-1)
-        return h, idx, pad, z, logits, b.value_head(z[:, :64].mean(1))
+        return h, idx, pad, s0, z, logits, b.value_head(z[:, :64].mean(1))
 
     @staticmethod
     def _scatter(idx: torch.Tensor, pad: torch.Tensor, move_logits: torch.Tensor) -> torch.Tensor:
@@ -179,7 +193,7 @@ class ThinkNet(nn.Module):
     def forward(self, x: torch.Tensor, legal: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, None]:
         """The prior: (policy logits (N, POLICY_SIZE), non-legal at -inf; value logits (N, 3); None for the
         moves-left head LoopNet may have). Same in training and eval mode."""
-        _, idx, pad, _, logits, value = self._prior(x, legal)
+        _, idx, pad, _, _, logits, value = self._prior(x, legal)
         return self._scatter(idx, pad, logits), value, None
 
     # Reader.
@@ -232,14 +246,16 @@ class ThinkNet(nn.Module):
         lines: Lines,
         memory: str = "normal",
         line_grad: bool = True,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """(prior policy logits, prior value logits, final policy logits, final value logits), policies
-        (N, POLICY_SIZE) with non-legal moves at -inf, values (N, 3).
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """(prior policy logits, prior value logits, final policy logits, final value logits, q), policies
+        (N, POLICY_SIZE) with non-legal moves at -inf, values (N, 3). q (N, POLICY_SIZE): the reader's estimate of each
+        legal move's backed-up value (0 elsewhere), an auxiliary training output that never picks the move.
 
         memory: "normal"; "none" drops every memory token and the children; "shuffle" gives each root
         the lines of another root (ablations). line_grad False encodes the line positions without gradients (the
         encoder then learns only from the root; saves memory)."""
-        h, idx, pad, z0, prior_logits, prior_value = self._prior(x, legal)
+        h, idx, pad, s0, z0, prior_logits, prior_value = self._prior(x, legal)
+        root = z0 if self.reader_input == "refined" else s0
         if memory == "shuffle":
             lines = lines.shuffled()
         elif memory not in ("normal", "none"):
@@ -247,8 +263,8 @@ class ThinkNet(nn.Module):
         n = x.shape[0]
         m = idx.shape[1]
         if memory != "none" and lines.child_slot is not None:
-            z0 = torch.cat([z0[:, :64], z0[:, 64:] + self._children(idx, lines)], dim=1)
-        tokens = [z0]
+            root = torch.cat([root[:, :64], root[:, 64:] + self._children(idx, lines)], dim=1)
+        tokens = [root]
         masks = [pad.new_zeros(n, 64), pad]
         if memory != "none" and lines.valid.shape[1] * lines.valid.shape[2] > 0:
             tokens.append(self._memory(h, lines, line_grad))
@@ -257,13 +273,17 @@ class ThinkNet(nn.Module):
         key_pad = torch.cat(masks, dim=1)
         for layer in self.reader:
             z = layer(z, src_key_padding_mask=key_pad)
-        final_logits = prior_logits + self.reader_move(z[:, 64 : 64 + m]).squeeze(-1)
+        moves = z[:, 64 : 64 + m]
+        final_logits = prior_logits + self.reader_move(moves).squeeze(-1)
+        move_q = self.reader_q(moves).squeeze(-1).float().masked_fill(pad, 0.0)
+        q = torch.zeros(n, POLICY_SIZE, device=x.device).scatter_add_(1, idx, move_q)
         final_value = self.reader_value(z[:, :64].mean(1))
         return (
             self._scatter(idx, pad, prior_logits),
             prior_value,
             self._scatter(idx, pad, final_logits),
             final_value,
+            q,
         )
 
     def load_state_dict(self, state, strict: bool = True, assign: bool = False):
@@ -276,8 +296,9 @@ class ThinkNet(nn.Module):
 
     def load_base(self, state: dict[str, torch.Tensor]) -> None:
         """Loads a LoopNet state dict into the prior network (strict but for a moves-left head, which
-        ThinkNet doesn't use)."""
-        state = {k: v for k, v in state.items() if not k.startswith("moves_left_head.")}
+        ThinkNet doesn't use, and for the looped block if this prior has none)."""
+        dropped = ("moves_left_head.",) if len(self.base.loop) else ("moves_left_head.", "loop.")
+        state = {k: v for k, v in state.items() if not k.startswith(dropped)}
         self.base.load_state_dict(state)
 
     def make_optimizer(self, lr: float | None = None) -> optim.Optimizer:

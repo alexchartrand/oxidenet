@@ -215,6 +215,24 @@ def test_thinknet_starts_from_a_loopnet_or_a_thinknet() -> None:
     assert (again.model.reader_layers, again.model.lines) == (1, 8)
     with pytest.raises(ConfigError, match="reader_layers was 1"):
         load_config(ThinkNetTrainConfig, None, [*data, "model.reader_layers=2"], init_from=thinknet)
+    # The LoopNet's looped block can be dropped, not resized; the prior then can't iterate it.
+    no_loop = [*data, "model.loop_layers=0"]
+    dropped = load_config(
+        ThinkNetTrainConfig,
+        None,
+        [*no_loop, "model.prior_iterations=0", "model.reader_input=encoder"],
+        init_from=loopnet,
+    )
+    assert (dropped.model.loop_layers, dropped.model.prior_iterations) == (0, 0)
+    with pytest.raises(ConfigError, match="prior_iterations=0"):
+        load_config(ThinkNetTrainConfig, None, no_loop, init_from=loopnet)
+    with pytest.raises(ConfigError, match="loop_layers was 2"):
+        load_config(ThinkNetTrainConfig, None, [*data, "model.loop_layers=1"], init_from=loopnet)
+    with pytest.raises(ConfigError, match="loop_layers was 2"):
+        load_config(ThinkNetTrainConfig, None, [*no_loop, "model.prior_iterations=0"], init_from=thinknet)
+    # A ThinkNet keeps what its reader reads.
+    kept = load_config(ThinkNetTrainConfig, None, data, init_from=dropped.model_dump(mode="json"))
+    assert kept.model.reader_input == "encoder" and kept.model.prior_iterations == 0
     with pytest.raises(ConfigError, match="can't start a thinknet from a mlp"):
         load_config(ThinkNetTrainConfig, None, data, init_from=saved("model.name=mlp"))
 

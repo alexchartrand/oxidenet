@@ -105,19 +105,52 @@ def test_reader_masks_and_ablations() -> None:
     lines = play_lines(model, games, 3, 3).torch()
     with torch.no_grad():
         # The reader starts as the identity on the prior.
-        prior, _, final, _ = model.read(x, legal, lines)
+        prior, _, final, _, _ = model.read(x, legal, lines)
         torch.testing.assert_close(final, prior)
         torch.nn.init.normal_(model.reader_move[1].weight)
-        _, _, normal, normal_v = model.read(x, legal, lines)
-        _, _, none, none_v = model.read(x, legal, lines, memory="none")
-        _, _, shuffled, _ = model.read(x, legal, lines, memory="shuffle")
+        _, _, normal, normal_v, _ = model.read(x, legal, lines)
+        _, _, none, none_v, _ = model.read(x, legal, lines, memory="none")
+        _, _, shuffled, _, _ = model.read(x, legal, lines, memory="shuffle")
         # Lines that are all invalid are the same as no memory: the padding is masked.
         empty = type(lines)(lines.planes, lines.root_move, torch.zeros_like(lines.valid), lines.result, lines.value)
-        _, _, masked, masked_v = model.read(x, legal, empty)
+        _, _, masked, masked_v, _ = model.read(x, legal, empty)
     assert not torch.allclose(normal_v, none_v) and not torch.allclose(normal, shuffled)
     torch.testing.assert_close(masked, none)
     torch.testing.assert_close(masked_v, none_v)
     assert torch.isinf(normal[~legal]).all() and torch.isfinite(normal[legal]).all()
+
+
+def test_reader_input_encoder_hides_the_refined_state() -> None:
+    x, legal, games = roots(FENS)
+    lines = play_lines(tiny_thinknet(), games, 3, 3).torch()
+    changed = {}
+    for reader_input in ("refined", "encoder"):
+        torch.manual_seed(0)
+        model = ThinkNet(16, 2, 1, 1, loop_layers=1, prior_iterations=1, reader_input=reader_input).eval()
+        torch.nn.init.normal_(model.reader_move[1].weight)
+        with torch.no_grad():
+            before = model.read(x, legal, lines)
+            for p in model.base.loop.parameters():
+                p.add_(torch.randn_like(p))
+            after = model.read(x, legal, lines)
+        correction = [torch.where(legal, r[2] - r[0], 0.0) for r in (before, after)]
+        changed[reader_input] = not torch.allclose(*correction, atol=1e-4)
+        assert not torch.allclose(before[0][legal], after[0][legal])  # the prior itself did change
+    # Read from the encoder, the correction doesn't depend on what the looped block concluded.
+    assert changed == {"refined": True, "encoder": False}
+
+
+def test_prior_without_the_looped_block() -> None:
+    torch.manual_seed(1)
+    loop = LoopNet(dim=16, heads=2, enc_layers=1, loop_layers=2, iterations=1, moves_left=True).eval()
+    model = ThinkNet(dim=16, heads=2, enc_layers=1, reader_layers=1, loop_layers=0, prior_iterations=0).eval()
+    model.load_base(loop.state_dict())
+    x, legal, _ = roots(FENS)
+    with torch.no_grad():
+        want_p, want_v, _ = loop(x, legal, iterations=0)
+        got_p, got_v, _ = model(x, legal)
+    torch.testing.assert_close(got_p, want_p)
+    torch.testing.assert_close(got_v, want_v)
 
 
 def test_think_and_selfplay_samples() -> None:
@@ -289,19 +322,19 @@ def test_reader_children_and_old_checkpoints() -> None:
     mate = list(legal_slots(games[0])).index(lines.child_slot[0][games[0].legal_moves().index("h2h8")])
     assert lines.child_result[0, mate] == ROOT_WINS and lines.child_value[0, mate] == 1
     wide = lines.torch()
-    state = {k: v for k, v in model.state_dict().items() if not k.startswith(("mem_branch.", "child_"))}
+    state = {k: v for k, v in model.state_dict().items() if not k.startswith(("mem_branch.", "child_", "reader_q."))}
     model.load_state_dict(state)  # a checkpoint from before branches and children
     with pytest.raises(RuntimeError):
         model.load_state_dict({k: v for k, v in state.items() if not k.startswith("mem_line.")})
     with torch.no_grad():
-        _, _, _, before_v = model.read(x, legal, wide)
-        _, _, _, narrow_v = model.read(
+        _, _, _, before_v, _ = model.read(x, legal, wide)
+        _, _, _, narrow_v, _ = model.read(
             x, legal, type(wide)(*(getattr(wide, f) for f in ("planes", "root_move", "valid", "result", "value")), 2)
         )
         torch.testing.assert_close(before_v, narrow_v)  # zero-initialised: no effect until trained
         torch.nn.init.normal_(model.child_value.weight)
         torch.nn.init.normal_(model.mem_branch.weight)
-        _, _, after, after_v = model.read(x, legal, wide)
+        _, _, after, after_v, _ = model.read(x, legal, wide)
     assert not torch.allclose(before_v, after_v)
     assert torch.isinf(after[~legal]).all() and torch.isfinite(after[legal]).all()
 

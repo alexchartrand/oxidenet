@@ -345,7 +345,26 @@ generations. So check that network first, and train only the run it has to be co
   the gain its target offers), and keep the prior from falling below the LoopNet there. To try: more generations,
   a smaller puzzle share, a larger reader.
 
-**3. Optional**
+#### Phase 2c: make the reader use its memory (GPU.ai)
+
+The thinker changes the prior's move in ~4% of the ordinary positions and gets about half of its target's gain. Its root
+tokens were z0, the prior's refined state, which already holds the prior's conclusion. All runs from the LoopNet
+with b1's settings and seed (`configs/thinknet/phase2c.yaml`); b1 is the baseline.
+
+- [x] **Options** (with tests): `model.reader_input=encoder` (the reader's root tokens are the encoder's squares and the
+  legal moves built from them, not z0); `training.q_weight` (auxiliary loss: the reader predicts each move's
+  q_backup; in each root the moves with lines weigh as much as all the others); `model.loop_layers=0
+  model.prior_iterations=0` drops the LoopNet's looped block in a warm start. Logged: `val/changed` (share of roots
+  where the final top move isn't the prior's), `val/q`. The prior's logits stay in the final policy's sum: the
+  target is prior x exp(q / tau), so the correction to learn is q / tau.
+- [x] **Is the looped block needed?** No (results.md): without it the LoopNet's policy and value are nearly the same.
+- [ ] **Test 1, the input:** `encoder` (no z0), then `encoder-q` (no z0, with the q loss), against b1.
+- [ ] **Test 2, the parameters:** `no-loop`: the looped block's 4.2M parameters go to the reader (4 layers instead of
+  2, same total), against `encoder-q`.
+- [ ] Readings: `thinker_stockfish_check.py` on each. Pass: lower regret than b1's thinker (0.0496; its target 0.043).
+  A higher `val/changed` or a larger loss without memory alone is not a pass.
+
+**3. Optional (left from 2b)**
 
 - [ ] B = 2 min (`targets.branch_backup=min`), last: untrained, its target is worse than B = 1's on ordinary
   positions (bad picks 14.7% vs 13.3%; mean 12.4%).

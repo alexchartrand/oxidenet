@@ -46,6 +46,7 @@ class Training(Section):
     human_weight: float = option(0.1, "anchor: prior on the human move")
     result_weight: float = option(0.1, "anchor: prior value on the game result")
     puzzle_weight: float = option(0.0, "final policy on the puzzle solution move")
+    q_weight: float = option(0.0, "auxiliary: the reader predicts each move's q_backup", ge=0)
     anchor_batch: int = option(0, "fresh game positions per step for the anchors (0: the batch's roots)", ge=0)
     puzzle_value: bool = option(True, "puzzle roots train the values too, not only the policies")
     line_grad: bool = option(False, "train the encoder through the line positions too (memory heavy)")

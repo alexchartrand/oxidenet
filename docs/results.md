@@ -820,6 +820,22 @@ Paired differences (95% bootstrap interval over positions; negative regret = the
   measured for B = 1: its D rows were read with B = 2, which it never saw (its values are off by -0.2 to +0.2).
 - One seed each; the intervals cover the positions, not the seed.
 
+### Phase 2c: is the looped block needed? (2026-12-14, local, no training)
+
+loopnet/20261208-204016 with 0 and 1 iterations of its looped block, on 4096 held-out positions of `sample.oxg`
+(both players >= 2100). The block is 4.7M parameters with its input projection, 13% of the ThinkNet, as much as the
+2-layer reader.
+
+| Iterations | Top-1 | CE human move | Result loss | Mean V |
+|---|---|---|---|---|
+| 0 | 58.5% | 1.193 | 0.862 | +0.015 |
+| 1 | 58.5% | 1.190 | 0.860 | +0.015 |
+
+- **Almost no effect, on the value too:** the same top move in 98.3% of the positions, values correlated at 0.996 (mean
+  difference 0.024). The losses' gaps (0.003 +- 0.001 each) are real but tiny. On puzzles it was +0.2 points.
+- So a ThinkNet can drop it and spend the parameters in the reader. The sandbox's LoopNet was different: its value
+  without the block was much worse (12% lookahead mate instead of 73%).
+
 ## Lessons across runs
 
 - **Neither model can finish a won game.** In completely winning positions both keep

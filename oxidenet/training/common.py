@@ -69,6 +69,8 @@ class BatchRead:
     prior_value: torch.Tensor
     logp_final: torch.Tensor
     final_value: torch.Tensor
+    q: torch.Tensor
+    """The reader's estimate of each move's backed-up value (N, MAX_MOVES), 0 on the padding."""
 
 
 def read_batch(
@@ -88,11 +90,12 @@ def read_batch(
         batch["child_value"] if wide else None,
         batch["child_result"] if wide else None,
     ).to(device)
-    prior, prior_value, final, final_value = model.read(
+    prior, prior_value, final, final_value, q = model.read(
         batch["planes"].to(device).float(), dense_legal(slots), lines, line_grad=line_grad
     )
     legal = slots >= 0
     logp_prior, logp_final = (
         torch.where(legal, torch.log_softmax(per_slot(logits, slots).float(), -1), 0.0) for logits in (prior, final)
     )
-    return BatchRead(legal, logp_prior, prior_value, logp_final, final_value)
+    move_q = torch.where(legal, q.gather(1, slots.clamp(min=0)), 0.0)
+    return BatchRead(legal, logp_prior, prior_value, logp_final, final_value, move_q)

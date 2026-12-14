@@ -21,6 +21,7 @@ from oxidenet.training.thinknet import (
     Root,
     anchor_losses,
     puzzle_roots,
+    q_loss,
     root_samples,
     train_losses,
 )
@@ -136,12 +137,19 @@ def test_root_samples_and_losses(oxg: Path, loopnet: Path, branch_backup: str) -
     moves = [r.game.legal_moves().index(r.move) for r in roots]
     assert samples.move.tolist() == moves
 
+    # q_backup is the target's own: its softmax is the policy target, its max the value.
+    q = np.where(samples.slots >= 0, samples.backup_q, -np.inf)
+    np.testing.assert_allclose(q.max(1), samples.backup_value)
+    expected = np.exp((q - q.max(1, keepdims=True)) / 0.05)
+    np.testing.assert_allclose(samples.backup_policy, expected / expected.sum(1, keepdims=True), atol=1e-5)
+
     batch = to_batch(samples, np.arange(len(samples)))
     model.train()
     losses, stats = train_losses(model, batch, "cpu", branch=2)
     sum(losses.values()).backward()
     assert all(torch.isfinite(v) for v in losses.values())
-    assert model.reader_move[1].weight.grad is not None
+    assert model.reader_move[1].weight.grad is not None and model.reader_q[1].weight.grad.abs().sum() > 0
+    assert stats["changed"].sum() == 0  # a new reader plays the prior's move
     # Without the puzzles' values, the value losses are those of the OTB roots alone.
     with torch.no_grad():
         no_puzzle, _ = train_losses(model, batch, "cpu", branch=2, puzzle_value=False)
@@ -195,6 +203,25 @@ def test_anchor_losses_match_the_roots_anchors(oxg: Path, loopnet: Path) -> None
         anchors = anchor_losses(model, otb.positions, n, np.random.default_rng(3), "cpu")
     for k in ("human", "result"):
         torch.testing.assert_close(anchors[k], losses[k], rtol=1e-4, atol=1e-5)
+
+
+def test_q_loss_weighs_the_lined_moves_as_the_others() -> None:
+    q = torch.tensor([[1.0, 0.0, 0.0, 9.0], [0.0, 2.0, 9.0, 9.0]])
+    legal = torch.tensor([[True, True, True, False], [True, True, False, False]])
+    lined = torch.tensor([[True, False, False, True], [False, False, True, True]])
+    # Root 1: half the lined move's error (1), half the two others' (0). Root 2 has no lined move: the mean of 0, 4.
+    torch.testing.assert_close(q_loss(q, torch.zeros_like(q), legal, lined), torch.tensor((0.5 + 2.0) / 2))
+
+
+def test_drop_the_loop_for_a_deeper_reader(tmp_path: Path, oxg: Path, loopnet: Path) -> None:
+    out = tmp_path / "run"
+    train(loopnet, out, *small(oxg), "training.generations=1", "model.loop_layers=0", "model.prior_iterations=0",
+          "model.reader_layers=2", "model.reader_input=encoder", "training.q_weight=1")  # fmt: skip
+    state = torch.load(out / "gen-001.pt", weights_only=False)["model"]
+    assert not any(k.startswith("base.loop.") for k in state) and any(k.startswith("reader.1.") for k in state)
+    assert state["reader_q.1.weight"].abs().sum() > 0
+    rows = [json.loads(line) for line in (out / "metrics.jsonl").read_text().splitlines()]
+    assert {"train/q", "val/q", "val/changed"} <= rows[1].keys() and rows[0]["val/changed"] == 0
 
 
 def test_freeze_prior_trains_the_reader_only(tmp_path: Path, oxg: Path, loopnet: Path) -> None:

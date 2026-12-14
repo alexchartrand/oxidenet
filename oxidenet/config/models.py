@@ -42,11 +42,17 @@ class ThinkNetConfig(Section):
     dim: int = option(256, "token width (of the LoopNet in a warm start)", size=True, gt=0)
     heads: int = option(8, "attention heads", size=True, gt=0)
     enc_layers: int = option(6, "prior: square transformer layers", size=True, ge=0)
-    loop_layers: int = option(0, "prior: layers in the looped block", size=True, ge=0)
+    loop_layers: int = option(
+        0, "prior: layers in the looped block (a warm start can drop the LoopNet's: 0)", size=True, ge=0
+    )
     prior_iterations: int = option(
         0, "prior: iterations of the looped block (a warm start: the ones the LoopNet plays with)", size=True, ge=0
     )
     reader_layers: int = option(2, "reader transformer layers", size=True, ge=0)
+    # Not a size, but marked as one: a run started from a ThinkNet must keep it.
+    reader_input: Literal["refined", "encoder"] = option(
+        "refined", "the reader's root tokens: after the prior's looped block, or straight from the encoder", size=True
+    )
     lines: int = option(4, "root lines K", ge=0)
     line_depth: int = option(4, "plies per line D", ge=0)
 

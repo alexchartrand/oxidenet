@@ -56,7 +56,7 @@ def load_config[C: RunConfig](
 
 def _with_sizes(cls: type[RunConfig], given: Nested, saved_model: Mapping[str, Any]) -> Nested:
     """`given` with the layer sizes of the checkpoint's network. A LoopNet checkpoint can start a ThinkNet,
-    as its prior; otherwise the networks must be the same."""
+    as its prior (without its looped block, if asked); otherwise the networks must be the same."""
     saved = parse_model_config(saved_model)
     model = dict(given.get("model", {}))
     accepts = cls.DEFAULT_MODEL if cls.DEFAULT_MODEL == "thinknet" else saved.name
@@ -72,6 +72,10 @@ def _with_sizes(cls: type[RunConfig], given: Nested, saved_model: Mapping[str, A
     merged = _merge(given, {"model": {**sizes, **model}})
     config = _validate(cls, merged)
     for key, size in sizes.items():
+        if key == "loop_layers" and name != saved.name and config.model.loop_layers == 0:  # type: ignore[union-attr]
+            if config.model.prior_iterations:  # type: ignore[union-attr]
+                raise ConfigError("model.loop_layers=0 drops the LoopNet's looped block: set model.prior_iterations=0")
+            continue
         if getattr(config.model, key) != size:  # type: ignore[attr-defined]
             raise ConfigError(f"model.{key} was {size} in the run of --init-from and can't be changed")
     return merged

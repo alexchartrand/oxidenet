@@ -230,7 +230,7 @@ def think(
     for start in range(0, len(games), chunk):
         sl = slice(start, start + chunk)
         s = torch.from_numpy(slots[sl]).to(device)
-        _, _, logits, value = model.read(
+        _, _, logits, value, _ = model.read(
             torch.from_numpy(planes[sl]).to(device).float(), dense_legal(s), line_arrays[sl].torch(device), memory
         )
         final_logits[sl] = per_slot(logits, s).float().cpu().numpy()

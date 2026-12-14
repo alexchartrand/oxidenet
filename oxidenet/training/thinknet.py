@@ -18,7 +18,8 @@ The options are in `config.thinknet`. No games are played. Each generation:
    policy (detached), both values toward z. Anchors against drift: cross-entropy of the prior on the human move and of
    the prior value on the game result, on the batch's game roots, or with `training.anchor_batch` on that many fresh
    positions per step (they need no lines; a few thousand reused roots are memorised); cross-entropy of the final policy
-   on the puzzle solution move (`training.puzzle_weight`, 0 by default). During the first `training.freeze_prior`
+   on the puzzle solution move (`training.puzzle_weight`, 0 by default). Auxiliary: the reader's q per move toward
+   q_backup (`training.q_weight`, 0 by default), which only reading the lines and the children can give. During the first `training.freeze_prior`
    generations only the reader trains (the LoopNet's weights, so the prior and the targets' values, stay fixed).
 
 5. Evaluation, also before training (generation 0), on fixed held-out roots: the losses, top-1 agreement with the human
@@ -172,6 +173,15 @@ def root_samples(
     return Samples.concat(parts)
 
 
+def q_loss(q: torch.Tensor, target: torch.Tensor, legal: torch.Tensor, lined: torch.Tensor) -> torch.Tensor:
+    """Squared error of the reader's q per move, averaged over the roots. In each root the moves with lines count as
+    much as all the others together: the others' target is the child value on their own token, nothing to read."""
+    error = (q - target).square()
+    groups = [legal & lined, legal & ~lined]
+    per_root = sum((error * g).sum(1) / g.sum(1).clamp(min=1) for g in groups)
+    return (per_root / sum(g.any(1).float() for g in groups).clamp(min=1)).mean()
+
+
 def train_losses(
     model: ThinkNet,
     batch: dict[str, torch.Tensor],
@@ -187,8 +197,9 @@ def train_losses(
     "final_value" and "prior_value" (toward z; over OTB roots only with `puzzle_value` False: the side to move
     nearly always wins a puzzle, which teaches the value that having the move is good), the anchors "human" (prior on the human move), "result"
     (prior value on the game result) over OTB roots and "puzzle" (final policy on the solution move) over
-    puzzle roots (0 when the batch has none). Statistics (per root): prior_top1 / final_top1, the labelled
-    move is the top move; v_prior; drift, z - V_prior; z."""
+    puzzle roots (0 when the batch has none), and "q" (`q_loss`, every root). Statistics (per root): prior_top1 /
+    final_top1, the labelled move is the top move; changed, the final top move isn't the prior's; v_prior; drift,
+    z - V_prior; z."""
     read = read_batch(model, batch, device, branch=branch, line_grad=line_grad)
     legal, logp_prior, logp_final = read.legal, read.logp_prior, read.logp_final
     target = batch["backup_policy" if final_target == "backup" else "policy"].to(device)
@@ -198,6 +209,8 @@ def train_losses(
     source = batch["source"].to(device)
     otb, puzzle = source == OTB, source == PUZZLE
     valued = torch.ones_like(otb) if puzzle_value else otb
+    slots, line_move = batch["slots"].to(device), batch["line_move"].to(device)
+    lined = (slots[:, :, None] == line_move[:, None, :]).any(-1)
 
     def masked_mean(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         return (x * mask).sum() / mask.sum().clamp(min=1)
@@ -212,12 +225,15 @@ def train_losses(
         "human": masked_mean(-logp_prior.gather(1, move[:, None]).squeeze(1), otb),
         "result": masked_mean(-(result_wdl * log_prior_v).sum(-1), otb),
         "puzzle": masked_mean(-logp_final.gather(1, move[:, None]).squeeze(1), puzzle),
+        "q": q_loss(read.q, batch["backup_q"].to(device), legal, lined),
     }
     with torch.no_grad():
+        # Top move among the legal ones (the padding's log-probabilities are 0, above every legal one).
+        prior_top, final_top = (p.masked_fill(~legal, -math.inf).argmax(-1) for p in (logp_prior, logp_final))
         stats = {
-            # Top move among the legal ones (the padding's log-probabilities are 0, above every legal one).
-            "prior_top1": (logp_prior.masked_fill(~legal, -math.inf).argmax(-1) == move).float(),
-            "final_top1": (logp_final.masked_fill(~legal, -math.inf).argmax(-1) == move).float(),
+            "prior_top1": (prior_top == move).float(),
+            "final_top1": (final_top == move).float(),
+            "changed": (final_top != prior_top).float(),
             "v_prior": expected_score(read.prior_value.float()),
             "drift": z - expected_score(read.prior_value.float()),
             "z": z,
@@ -248,6 +264,7 @@ def total_loss(losses: dict[str, torch.Tensor], config: ThinkNetTrainConfig) -> 
         + config.training.human_weight * losses["human"]
         + config.training.result_weight * losses["result"]
         + config.training.puzzle_weight * losses["puzzle"]
+        + config.training.q_weight * losses["q"]
     )
 
 
@@ -275,7 +292,7 @@ def evaluate_samples(
     out = {f"val/{k}": v / len(samples) for k, v in sums.items()}
     stats = {k: torch.cat(v) for k, v in stat_parts.items()}
     otb = stats["source"] == OTB
-    for k in ("prior_top1", "final_top1", "v_prior", "drift", "z"):
+    for k in ("prior_top1", "final_top1", "changed", "v_prior", "drift", "z"):
         if otb.any():
             out[f"val/{k}"] = float(stats[k][otb].mean())
     return out

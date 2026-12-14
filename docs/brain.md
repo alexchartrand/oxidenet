@@ -336,6 +336,10 @@ root position s0
       → final policy, final value
 ```
 
+The first runs gave the reader the prior's refined state (LoopNet's z after its looped block) as root tokens. It can
+then follow the prior without reading the lines, so `model.reader_input=encoder` builds them from the encoder alone, as
+drawn above, plus the squares. The prior's logits are still added at the output (backlog.md, phase 2c).
+
 - Cost: 1 + K·D encodings per move. K = 8, D = 8 is 65 encodings, run as 8
   sequential steps of batch 8 (the lines advance in parallel). Easy on a GPU; about
   1 s per move on CPU instead of 0.07 s.
