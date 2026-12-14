@@ -303,22 +303,53 @@ distills a reader that has learned nothing yet.
 - [ ] Optional: the WDL encoding of z teaches a balanced position as a sure draw; may be why the held-out
   result loss stays above the LoopNet's (0.91 vs 0.84).
 
-#### Phase 2b: the branch-backup A/B in training (GPU.ai, ~5-7 h)
+#### Phase 2b: does thinking help on ordinary positions, then is branching worth it (GPU.ai)
 
-- [ ] Three runs, one after the other, from the same LoopNet, seed and roots, with 2a's settings: B = 1,
-  B = 2 min, B = 2 mean. 20 generations each, 25% puzzle roots, targets from the backup
-  only (no puzzle labels yet).
-  Settings: `configs/thinknet/phase2b.yaml` (B = 2 mean; the two others override `targets.branch_backup=min` and
-  `thinking.branch=1`), ~1 h 30 per run at B = 2. Needs a new GPU.ai
-  instance (thinknet-day is closed): `otb.oxg`, `puzzles-train.csv` and the LoopNet to copy there.
-- [ ] Per run: puzzle accuracy (DeepMind 10k) of the prior and of the thinker at D = 1, 2, 4, 8;
-  memory dropped; the B = 2 runs also read with B = 1.
-- [ ] `scripts/experiments/chess_branch_check.py` extended to ThinkNet: the thinker's own move (regret against Stockfish) and
-  z against Stockfish's E directly (its z - ref compares two maxes, so it can't see the inflation).
-  Reuse the 3000 analysed roots. Watch for backup-wide's failure: only the trained D works, z drifts
-  over generations, value correlation with Stockfish falls.
-- [ ] Pass: the thinker beats the prior, dropping the memory hurts, D = 4 beats D = 1, and the prior
-  doesn't fall below the LoopNet. One seed each: gaps under ~1 point are a tie, then take the mean.
+2a's last pilot (`runs/phase2a/pilot-policypuzzles/gen-010.pt`) already is the B = 2 mean run, at 10
+generations. So check that network first, and train only the run it has to be compared with.
+
+**1. Check the 2a checkpoint** (no training). 2a measured puzzles only, and trained on puzzle roots.
+
+- [x] `scripts/experiments/thinker_stockfish_check.py`: the moves (regret against Stockfish) and values (against
+  Stockfish's E directly) of the prior, the thinker at D = 1, 2, 4, 8, read with B = 1, with the memory
+  dropped, and of the training target, on the 3000 roots `chess_branch_check.py` analysed; the same rows on
+  puzzles. Paired differences with 95% intervals, over all roots and over the 849 balanced ones (63% of the
+  roots are decided, |E| > 0.95: nearly every move keeps the result there). Smoke-tested locally on 12 roots.
+- [x] Run it on the LoopNet and gen-010 (GPU instance, with `setup_eval.sh`'s Stockfish; 45 min, mostly the
+  puzzles). Keep the `--cache` file: step 2 then only searches the new network's moves.
+
+      uv run --with chess python scripts/experiments/thinker_stockfish_check.py runs/best.pt \
+          runs/phase2a/pilot-policypuzzles/gen-010.pt --roots runs/chess-branch/result2.json --device cuda \
+          --stockfish ~/.local/opt/stockfish/stockfish/stockfish-linux-x86-64-universal --workers 8 \
+          --cache runs/phase2b/sf_moves.json --puzzles data/puzzles.csv --out runs/phase2b/check-2a.json
+
+- [x] Pass: on the balanced positions the thinker's regret is below its prior's and the LoopNet's, D = 4 beats
+  D = 1, dropping the memory hurts, and the values agree with Stockfish as well as the LoopNet's. Watch for
+  backup-wide's failure: only the trained D works, value correlation with Stockfish falls.
+  If it fails, fix that before any A/B.
+  Not a clear pass (results.md): thinking beats its prior and needs its memory, but its gain over the LoopNet on
+  balanced positions is not established (-0.005 [-0.014, +0.003]). On puzzles everything passes (+11.9 points).
+
+**2. Train B = 1** (run anyway, as it is cheap). Is branching worth twice the lines?
+
+- [x] One run with the pilot's settings, seed and LoopNet, 10 generations (under 1 h): `configs/thinknet/phase2b.yaml`
+  with `thinking.branch=1 training.generations=10`. Needs a new GPU.ai instance (thinknet-day is closed): `otb.oxg`,
+  `puzzles-train.csv`, `puzzles.csv` and the LoopNet to copy there. The trainer was refactored after the pilot:
+  check that the generation 0 row matches the pilot's.
+- [x] The readings of step 1 on it, against gen-010.
+- [x] Decide: B = 2 mean stays if it is clearly ahead on ordinary positions or holds up better across D. One
+  seed each: gaps under ~1 point are a tie, then take B = 1 (half the lines).
+  **B = 1** (`runs/phase2b/b1`): a tie on ordinary positions (-0.003 [-0.007, +0.001]) and puzzles (+0.5 points).
+- [ ] Read b1 at D = 1, 2, 8 with `--branch 1`: its depth rows were read with B = 2, which it never saw.
+- [ ] **Before phase 3: close the gap between the thinker and its target** on ordinary positions (it gets about half of
+  the gain its target offers), and keep the prior from falling below the LoopNet there. To try: more generations,
+  a smaller puzzle share, a larger reader.
+
+**3. Optional**
+
+- [ ] B = 2 min (`targets.branch_backup=min`), last: untrained, its target is worse than B = 1's on ordinary
+  positions (bad picks 14.7% vs 13.3%; mean 12.4%).
+- [ ] 10 more generations of the winner: slow value drift after generation 10 hasn't been checked.
 
 #### Phase 3: puzzle labels
 

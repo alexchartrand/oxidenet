@@ -783,6 +783,43 @@ Settings for 2b: `--target-prior --value-target mean --tau 0.2 --freeze-prior 2 
 --anchor-batch 512 --puzzle-fraction 0.25 --no-puzzle-value`. A generation takes ~4 min plus ~3 min of
 evaluation (2000 puzzles three times): use `--eval-every 5`.
 
+### Phase 2b: thinking on ordinary positions, and B = 1 against B = 2 in training (2026-12-12, GPU.ai RTX 3090)
+
+`scripts/experiments/thinker_stockfish_check.py` on the 3000 roots of the branching check (849 balanced, |E| < 0.3) and
+DeepMind's 10k puzzles; `runs/phase2b/check-2a.json`, `check-b1.json`. Two networks from the same LoopNet and seed, 10
+generations with phase 2a's settings: pilot-policypuzzles (B = 2 mean) and b1 (`thinking.branch=1`; generation 0
+matches the pilot's). Each is read here at D = 4 with the B it was trained with. Regret = expected score lost per move.
+
+| | Regret, all | Regret, balanced | Rank corr V | abs(V - E) | Puzzles |
+|---|---|---|---|---|---|
+| LoopNet | 0.0546 | 0.082 | 0.942 | 0.200 | 73.3% |
+| B = 2: prior | 0.0587 | 0.085 | 0.937 | 0.225 | 79.2% |
+| B = 2: thinker | 0.0522 | 0.077 | 0.950 | 0.218 | 85.2% |
+| B = 1: prior | 0.0576 | 0.089 | 0.936 | 0.224 | 78.4% |
+| B = 1: thinker | 0.0496 | 0.074 | 0.942 | 0.211 | 85.7% |
+
+Paired differences (95% bootstrap interval over positions; negative regret = the first is better):
+
+| | Regret, all | Regret, balanced | Puzzles, points |
+|---|---|---|---|
+| B = 1 thinker - B = 2 thinker | -0.003 [-0.007, +0.001] | -0.003 [-0.011, +0.004] | +0.5 [+0.0, +0.9] |
+| B = 2 thinker - its prior | -0.007 [-0.010, -0.004] | -0.008 [-0.016, -0.002] | +6.0 [+5.5, +6.5] |
+| B = 1 thinker - its prior | -0.008 [-0.012, -0.004] | -0.015 [-0.023, -0.008] | +7.3 [+6.8, +7.9] |
+| B = 2 thinker - LoopNet | -0.002 [-0.007, +0.002] | -0.005 [-0.014, +0.003] | +11.9 [+11.2, +12.6] |
+| B = 1 thinker - LoopNet | -0.005 [-0.010, -0.000] | -0.008 [-0.019, +0.001] | +12.4 [+11.6, +13.1] |
+
+- **Branching in training is a tie**, so B = 1: a generation takes 2.9 min instead of 3.9. The B = 2 network also
+  reads as well with one reply (puzzles 85.2% both ways). The sandbox's large gain from branching does not carry over.
+- **Thinking helps on ordinary positions, but little.** The gain over the LoopNet is far smaller than on puzzles, and
+  not established on the balanced positions. Both priors are slightly worse than the LoopNet there (not significant).
+- **The thinker gets about half of what its target offers** (regret of the target's argmax: 0.042 for B = 2, 0.043 for
+  B = 1), and changes the prior's move in only ~4% of the positions (B = 1).
+- **Value:** the mean V_prior on the held-out roots ends higher with B = 1 (+0.058, B = 2 +0.033, LoopNet +0.014) and
+  the result loss too (0.946, 0.907, 0.840): watch it in a longer run.
+- **Depth:** the B = 2 network gains from D = 1 to D = 4 on puzzles (81.8% to 85.2%) and holds at D = 8 (85.8%). Not
+  measured for B = 1: its D rows were read with B = 2, which it never saw (its values are off by -0.2 to +0.2).
+- One seed each; the intervals cover the positions, not the seed.
+
 ## Lessons across runs
 
 - **Neither model can finish a won game.** In completely winning positions both keep
