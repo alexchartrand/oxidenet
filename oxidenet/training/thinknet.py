@@ -131,18 +131,22 @@ def root_samples(
     target_prior: bool = False,
     value_target: str = "max",
     chunk: int = 256,
+    amp: bool = False,
 ) -> Samples:
     """The training samples of `roots`: their lines played by `model` and the backup targets (the policy
-    target keeps the prior with `target_prior`; z the "max" of q_backup or its "mean" under that target)."""
+    target keeps the prior with `target_prior`; z the "max" of q_backup or its "mean" under that target).
+    With `amp` on CUDA the network runs in bfloat16 (the board work is a few percent of the time: the
+    network calls are the rest)."""
     model.eval()
     parts = []
     for start in range(0, len(roots), chunk):
         batch = roots[start : start + chunk]
         games = [r.game for r in batch]
-        expansions = expand(model, games, gamma, repetition, device)
-        planes = np.stack([g.encode() for g in games])
-        logits, values = run_net(model, planes, np.stack([legal_slots(g) for g in games]), device)
-        line_arrays = play_lines(model, games, lines, depth, repetition, device, root_logits=logits, branch=branch)
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=amp and str(device).startswith("cuda")):
+            expansions = expand(model, games, gamma, repetition, device)
+            planes = np.stack([g.encode() for g in games])
+            logits, values = run_net(model, planes, np.stack([legal_slots(g) for g in games]), device)
+            line_arrays = play_lines(model, games, lines, depth, repetition, device, root_logits=logits, branch=branch)
         if wide:
             line_arrays.child_slot, line_arrays.child_value, line_arrays.child_result = children(expansions)
         trajs = []
@@ -331,6 +335,8 @@ def run(config: ThinkNetTrainConfig, *, out: Path, device: torch.device, init_fr
     random.seed(config.training.seed)
     ckpt, _ = read_checkpoint(init_from)
     model = load(config, ckpt).to(device)
+    if config.training.compile and device.type == "cuda":
+        model.compile_layers()
     save_config(out, config, f"oxidenet train thinknet --init-from {init_from}")
     optimizer = model.make_optimizer(config.training.lr)
     print(f"{sum(p.numel() for p in model.parameters()):,} parameters, writing to {out}", flush=True)
@@ -366,6 +372,7 @@ def run(config: ThinkNetTrainConfig, *, out: Path, device: torch.device, init_fr
         device=device,
         target_prior=config.targets.keep_prior,
         value_target=config.targets.value,
+        amp=config.training.amp,
     )
 
     def evaluate() -> dict[str, float]:

@@ -301,6 +301,21 @@ class ThinkNet(nn.Module):
         state = {k: v for k, v in state.items() if not k.startswith(dropped)}
         self.base.load_state_dict(state)
 
+    def compile_layers(self) -> None:
+        """torch.compile, in place, every transformer layer (the encoder, the looped block and the reader): nearly all
+        the compute. Layer by layer rather than the whole network: `forward` and `read` have data-dependent shapes
+        (the move count, the valid line positions) that would break a whole-network graph into pieces. State dict
+        keys don't change. Dynamic shapes: the batch and the number of move and memory tokens vary.
+
+        Every layer shares one code object (`TransformerEncoderLayer.forward`), and each of inference, no-grad and
+        training mode, with or without a padding mask, frozen or trainable weights, with or without autocast, needs its
+        own graph: more than dynamo's default 8, past which the layers would silently run uncompiled."""
+        import torch._dynamo
+
+        torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, 64)
+        for layer in (*self.base.encoder, *self.base.loop, *self.reader):
+            layer.compile(dynamic=True)
+
     def make_optimizer(self, lr: float | None = None) -> optim.Optimizer:
         """AdamW at peak learning rate `lr` (default 5e-4)."""
         return optim.AdamW(self.parameters(), lr=5e-4 if lr is None else lr, weight_decay=0.01)

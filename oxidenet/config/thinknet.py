@@ -50,7 +50,8 @@ class Training(Section):
     anchor_batch: int = option(0, "fresh game positions per step for the anchors (0: the batch's roots)", ge=0)
     puzzle_value: bool = option(True, "puzzle roots train the values too, not only the policies")
     line_grad: bool = option(False, "train the encoder through the line positions too (memory heavy)")
-    amp: bool = option(False, "mixed precision on CUDA (bfloat16)")
+    amp: bool = option(False, "mixed precision on CUDA (bfloat16), in training and thinking")
+    compile: bool = option(True, "torch.compile the transformer layers on CUDA")
     save_every: int = option(5, "keep gen-<n>.pt every N generations, and the last (0: only the last)", ge=0)
     seed: int = option(0, "seed of the reader's weights and the sampling")
 
