@@ -358,11 +358,15 @@ with b1's settings and seed (`configs/thinknet/phase2c.yaml`); b1 is the baselin
   where the final top move isn't the prior's), `val/q`. The prior's logits stay in the final policy's sum: the
   target is prior x exp(q / tau), so the correction to learn is q / tau.
 - [x] **Is the looped block needed?** No (results.md): without it the LoopNet's policy and value are nearly the same.
-- [ ] **Test 1, the input:** `encoder` (no z0), then `encoder-q` (no z0, with the q loss), against b1.
-- [ ] **Test 2, the parameters:** `no-loop`: the looped block's 4.2M parameters go to the reader (4 layers instead of
+- [x] **Test 1, the input:** `encoder` (no z0), then `encoder-q` (no z0, with the q loss), against b1.
+- [x] **Test 2, the parameters:** `no-loop`: the looped block's 4.2M parameters go to the reader (4 layers instead of
   2, same total), against `encoder-q`.
-- [ ] Readings: `thinker_stockfish_check.py` on each. Pass: lower regret than b1's thinker (0.0496; its target 0.043).
+- [x] Readings: `thinker_stockfish_check.py` on each. Pass: lower regret than b1's thinker (0.0496; its target 0.043).
   A higher `val/changed` or a larger loss without memory alone is not a pass.
+  Results (results.md): z0 alone changes nothing; the q loss helps (puzzles +2.0 points over b1, regret -0.0026, not
+  yet significant); no-loop ties encoder-q and is 18% faster. No pass on regret yet, one seed each.
+- [ ] Next: longer runs (20+ generations) of encoder-q and no-loop, and a second seed, to separate them on
+  ordinary positions. Try a larger `training.q_weight`.
 
 **3. Optional (left from 2b)**
 

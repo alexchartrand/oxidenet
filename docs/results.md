@@ -836,7 +836,37 @@ loopnet/20261208-204016 with 0 and 1 iterations of its looped block, on 4096 hel
 - So a ThinkNet can drop it and spend the parameters in the reader. The sandbox's LoopNet was different: its value
   without the block was much worse (12% lookahead mate instead of 73%).
 
-## Lessons across runs
+### Phase 2c: making the reader use its memory (2026-12-14, GPU.ai RTX 3090)
+
+Three runs from the LoopNet with b1's settings and seed (`configs/thinknet/phase2c.yaml`, `runs/phase2c/`, 10
+generations each), read with `thinker_stockfish_check.py` alongside b1, at D = 4 and B = 1 (`runs/phase2c/check.json`;
+the reference now includes every network's moves, so b1's numbers move slightly from 2b's). All have 36.2M parameters.
+
+| | Reader's root tokens | q loss | Looped block, reader layers | Regret, all / balanced | Puzzles | Changes the prior's move |
+|---|---|---|---|---|---|---|
+| b1 | z0 | | yes, 2 | 0.0500 / 0.075 | 85.7% | 3.8% |
+| encoder | encoder | | yes, 2 | 0.0495 / 0.074 | 86.4% | 4.4% |
+| encoder-q | encoder | 1.0 | yes, 2 | 0.0474 / 0.073 | **87.7%** | 6.8% |
+| no-loop | encoder | 1.0 | none, 4 | **0.0475 / 0.068** | 86.9% | 6.0% |
+
+Paired against b1 (95% bootstrap over positions; negative regret = better):
+
+| | Regret, all | Regret, balanced | Puzzles, points |
+|---|---|---|---|
+| encoder - b1 | -0.0005 [-0.0048, +0.0038] | -0.0004 [-0.0091, +0.0080] | +0.7 [+0.3, +1.2] |
+| encoder-q - b1 | -0.0026 [-0.0070, +0.0016] | -0.0019 [-0.0104, +0.0067] | +2.0 [+1.5, +2.5] |
+| no-loop - b1 | -0.0025 [-0.0073, +0.0020] | -0.0064 [-0.0164, +0.0036] | +1.2 [+0.7, +1.7] |
+| no-loop - encoder-q | +0.0001 [-0.0038, +0.0041] | -0.0045 [-0.0140, +0.0044] | -0.8 [-1.3, -0.4] |
+
+- **Hiding z0 alone changes almost nothing** (+0.7 puzzle points, no regret change): the reader wasn't copying the
+  prior's refined state.
+- **The q loss is the lever.** It makes the memory count for more (the thinker over no memory: +10.1 points on puzzles,
+  b1 +6.9), the thinker changes the prior's move more often (6.8% vs 3.8%), and it is the best on puzzles (+2.0 over
+  b1). On ordinary positions it points the right way (-0.0026) but the interval still includes 0.
+- **The loop's parameters in the reader: a draw.** no-loop is best on the balanced positions and worse on puzzles, both
+  within noise of encoder-q or barely out of it; a generation is 18% faster (4.2 vs 5.1 min) and play is too. 
+- **The gap to the target closes a little:** thinker 0.0474, target 0.0442 (b1: 0.0500 and 0.0463).
+- One seed each; the intervals cover the positions, not the seed.
 
 - **Neither model can finish a won game.** In completely winning positions both keep
   playing without mating, and the game often ends in a threefold repetition. Two causes:
