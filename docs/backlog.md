@@ -365,8 +365,14 @@ with b1's settings and seed (`configs/thinknet/phase2c.yaml`); b1 is the baselin
   A higher `val/changed` or a larger loss without memory alone is not a pass.
   Results (results.md): z0 alone changes nothing; the q loss helps (puzzles +2.0 points over b1, regret -0.0026, not
   yet significant); no-loop ties encoder-q and is 18% faster. No pass on regret yet, one seed each.
-- [ ] Next: longer runs (20+ generations) of encoder-q and no-loop, and a second seed, to separate them on
+- [x] Next: longer runs (20+ generations) of encoder-q and no-loop, and a second seed, to separate them on
   ordinary positions. Try a larger `training.q_weight`.
+  `runs/phase2c/long/`: encoder-q and no-loop with seeds 0 and 1, and no-loop-q3 (`training.q_weight=3.0`), 20
+  generations each. Results (results.md): no gain from 10 to 20 generations (puzzles flat at ~87%); the prior drifts
+  below the LoopNet's on ordinary positions (4 runs of 5) and its targets with it; seeds differ as much as the models,
+  so encoder-q and no-loop stay tied (no-loop kept: 18% faster); q_weight 3 changes nothing.
+- [ ] Hold the prior: more `freeze_prior` generations, a KL to the LoopNet's prior, or the prior frozen throughout,
+  10 generations, no-loop, two seeds. Pass: the prior no worse than the LoopNet's and lower thinker regret than b1.
 
 **3. Optional (left from 2b)**
 

@@ -7,25 +7,6 @@ we learned. Add new runs at the top of "Models". The run folder holds the checkp
 **Validation losses are only comparable between runs with the same `min-elo`, `val-fraction`
 and `seed`**: those define the validation games. Elo and puzzle scores compare all models.
 
-The entries keep the commands they were run with. Since 2026-12-12:
-
-| Then | Now |
-|---|---|
-| `output/` | `data/` |
-| `python -m oxidenet.main`, `configs/loopnet-step2.yaml` | `oxidenet train policy`, `configs/policy/loopnet-step2.yaml` |
-| `python -m oxidenet.thinktrain` | `oxidenet train thinknet` |
-| `python -m oxidenet.sandbox` | `oxidenet train sandbox` |
-| `python -m oxidenet.puzzles`, `.legality`, `.sandbox.ablation`, `.sandbox.defense` | `oxidenet eval puzzles`, `legality`, `ablation`, `defense` (same options) |
-| `scripts/*_check.py` | `scripts/experiments/*_check.py` |
-| `--lr`, `--epochs`, `--train-steps`, `--freeze-prior`, `--anchor-batch`, `--no-puzzle-value` | `training.lr`, `.epochs`, `.steps`, `.freeze_prior`, `.anchor_batch`, `.puzzle_value=false` |
-| `--lines`, `--line-depth`, `--prior-iterations` | `model.lines`, `.line_depth`, `.prior_iterations` |
-| `--branch`, `--wide`, `--repetition` | `thinking.branch`, `.wide=true`, `.repetition` |
-| `--tau`, `--branch-backup`, `--value-target`, `--final-target`, `--prior-target` | `targets.tau`, `.branch_backup`, `.value`, `.final_policy`, `.prior_policy` |
-| `--target-prior` | `targets.keep_prior=true` |
-| `--act`, `--start-dtm` | `selfplay.act`, `.start_dtm` |
-
-`oxidenet train <trainer> --print-config` lists every option.
-
 ## Summary
 
 | Run | Model | Params | Data | Trained | Val loss | Policy loss | Top-1 | Top-5 | Value acc | Elo | Puzzles |
@@ -867,6 +848,71 @@ Paired against b1 (95% bootstrap over positions; negative regret = better):
   within noise of encoder-q or barely out of it; a generation is 18% faster (4.2 vs 5.1 min) and play is too. 
 - **The gap to the target closes a little:** thinker 0.0474, target 0.0442 (b1: 0.0500 and 0.0463).
 - One seed each; the intervals cover the positions, not the seed.
+
+### Phase 2c: is the reader's size the limit? (2026-12-15, GPU.ai RTX 3090)
+
+reader8: no-loop with 8 reader layers instead of 4 (`model.reader_layers=8`, 44.6M parameters, +8.4M), same settings
+and seed, 10 generations (`runs/phase2c/reader8`). Read with the same check, alongside b1, encoder-q and no-loop
+(`runs/phase2c/check-reader8.json`; the earlier rows are unchanged). The encoder is 12 layers; the reader's input is
+the root's squares and moves plus 16 memory tokens, each already the full encoder's output on a line's position.
+
+| | Reader layers | Regret, all / balanced | Puzzles | Its target | Gap to target |
+|---|---|---|---|---|---|
+| encoder-q | 2 (+ looped block) | 0.0474 / 0.073 | **87.7%** | 0.0442 | 0.0032 |
+| no-loop | 4 | 0.0475 / 0.068 | 86.9% | 0.0445 | 0.0030 |
+| reader8 | 8 | **0.0463 / 0.069** | 86.8% | 0.0456 | **0.0007** |
+
+Paired (95% bootstrap over positions; negative regret = better):
+
+| | Regret, all | Regret, balanced | Puzzles, points |
+|---|---|---|---|
+| reader8 - b1 | -0.0038 [-0.0083, +0.0008] | -0.0061 [-0.0155, +0.0028] | +1.1 [+0.6, +1.6] |
+| reader8 - encoder-q | -0.0011 [-0.0047, +0.0026] | -0.0043 [-0.0118, +0.0028] | -0.9 [-1.4, -0.4] |
+| reader8 - no-loop | -0.0012 [-0.0044, +0.0018] | +0.0003 [-0.0067, +0.0074] | -0.1 [-0.5, +0.3] |
+
+- **Doubling the reader ties no-loop** on regret and on puzzles. It uses its memory as much (thinker over no memory:
+  +10.6 puzzle points, no-loop +10.2) and gains as little from D = 8.
+- **It fits its target almost exactly** (gap 0.0007, the others 0.003), but that target is no better than theirs, so
+  the reader isn't the limit at this budget: the targets are. A bigger reader may pay once deeper or branched lines
+  make the targets better and its job harder.
+- A generation took 1.8 to 2.6 min on this instance (32 cores) against 4.2 min for no-loop on the earlier one, so the
+  times don't compare across the two.
+- One seed each; the intervals cover the positions, not the seed.
+
+### Phase 2c: 20 generations and a second seed (2026-12-16, GPU.ai RTX 3090)
+
+encoder-q and no-loop with seeds 0 and 1, and no-loop with `training.q_weight=3.0` (no-loop-q3, seed 0), 20 generations
+each, otherwise phase2c's settings (`runs/phase2c/long/`). All with bf16 + compile, so seed 0 was rerun: the
+10-generation runs above predate it, and the reruns' gen-010 are the generation 10 column. Read with the same check at
+D = 4, B = 1, alongside b1 (`runs/phase2c/long/check.json`). The LoopNet's prior: regret 0.0555, puzzles 73.3%.
+
+| | Generation | Thinker regret, all / balanced | Puzzles | Prior's regret | Its target |
+|---|---|---|---|---|---|
+| b1 | 10 | 0.0505 / 0.076 | 85.7% | 0.0584 | 0.0467 |
+| encoder-q, seed 0 | 10 | 0.0475 / 0.073 | **87.0%** | 0.0587 | 0.0468 |
+| no-loop, seed 0 | 10 | **0.0451 / 0.067** | 86.9% | 0.0590 | 0.0442 |
+| encoder-q, seed 0 | 20 | 0.0516 / 0.079 | **87.0%** | 0.0629 | 0.0516 |
+| encoder-q, seed 1 | 20 | 0.0478 / 0.076 | 86.8% | 0.0642 | 0.0467 |
+| no-loop, seed 0 | 20 | 0.0463 / 0.066 | 86.5% | 0.0593 | 0.0450 |
+| no-loop, seed 1 | 20 | 0.0490 / 0.079 | 86.8% | 0.0625 | 0.0459 |
+| no-loop-q3, seed 0 | 20 | 0.0465 / 0.077 | **87.0%** | 0.0614 | 0.0464 |
+
+The prior against the LoopNet's (regret, all positions; positive = worse): +0.003 at generation 10 in every run (within
+noise), and at 20: encoder-q +0.0074 [+0.0018, +0.0133] and +0.0088 [+0.0041, +0.0138], no-loop +0.0039 [-0.0014,
++0.0092] and +0.0071 [+0.0018, +0.0124], no-loop-q3 +0.0060 [+0.0011, +0.0109].
+
+- **Training longer doesn't help.** Puzzles are flat at 86.5 to 87.0% from generation 10 on; regret at generation 20 is
+  no better than at 10, and worse in two of the runs.
+- **The prior drifts.** From generation 10 to 20 the prior's regret on ordinary positions grows, beyond the LoopNet's in
+  four runs of five (it keeps its puzzle gain, +4.7 to +5.6 points). The targets, built on the prior, drift with it
+  (encoder-q seed 0: 0.0468 to 0.0516). The thinker still beats its own prior in every run (regret -0.011 to -0.016,
+  puzzles +7.6 to +8.9 points) and its no-memory version (+8.8 to +11.4 points).
+- **The seed matters as much as the model.** Two seeds of one model differ by up to 0.004 regret, as much as encoder-q
+  and no-loop do (means over seeds: 0.0497 and 0.0477). The rerun of no-loop at generation 10 differs from the earlier
+  run by 0.0024 too. encoder-q and no-loop stay tied; no-loop is 18% faster.
+- **q_weight 3 changes nothing** (no-loop seed 0: regret 0.0465 vs 0.0463, puzzles 87.0% vs 86.5%).
+- So the limit is the prior and its targets drifting, not training time: hold the prior (more `freeze_prior`
+  generations, a KL to the LoopNet's prior, or frozen throughout) and stop at about 10 generations.
 
 - **Neither model can finish a won game.** In completely winning positions both keep
   playing without mating, and the game often ends in a threefold repetition. Two causes:

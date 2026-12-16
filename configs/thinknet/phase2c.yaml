@@ -4,6 +4,11 @@
 # The two other runs:
 #   ... --out runs/phase2c/encoder training.q_weight=0
 #   ... --out runs/phase2c/no-loop model.loop_layers=0 model.prior_iterations=0 model.reader_layers=4
+# Is the reader's size the limit? no-loop with twice the reader layers (~8.4M more parameters):
+#   ... --out runs/phase2c/reader8 model.loop_layers=0 model.prior_iterations=0 model.reader_layers=8
+# Longer runs, two seeds (runs/phase2c/long/<name>-s<seed>, all with training.generations=20):
+#   encoder-q and no-loop with training.seed=0 and 1, and no-loop-q3 with training.q_weight=3.0 (seed 0);
+#   no better than 10 generations (results.md)
 data:
   path: data/otb.oxg
   min_elo: 2100
