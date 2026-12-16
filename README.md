@@ -10,7 +10,7 @@ the moves come from the network alone.
 | `oxidenet/` | Python: networks (`models/`), settings (`config/`), training (`training/`), playing (`engine/`), thinking on the board (`thinking/`), endgame self-play (`sandbox/`), measuring (`evaluation/`) |
 | `configs/` | the settings of training runs, one folder per trainer |
 | `scripts/` | machine setup, Elo matches; `experiments/` has the one-off checks cited in `docs/results.md` |
-| `docs/` | `brain.md` (ideas), `backlog.md` (what's next), `results.md` (every trained model) |
+| `docs/` | `loopnet.md` and `thinknet.md` (design and ideas), `backlog.md` (what's next), `results.md` (every trained model) |
 | `data/`, `runs/` | training data and training outputs, not in git |
 
 ## Setup

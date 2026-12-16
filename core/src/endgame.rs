@@ -1,6 +1,6 @@
 //! Endgame training games played out with the DTM tablebases.
 //!
-//! See docs/brain.md, "Endgames: learning to mate", fix 3. A game starts from a
+//! See docs/loopnet.md, "Endgames: learning to mate", fix 3. A game starts from a
 //! random won position of an endgame; the winning side picks at random among
 //! its fastest mates and the losing side among its slowest losses (both from
 //! [`Tablebase::best_moves`]), so every game ends in the shortest possible

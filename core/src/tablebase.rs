@@ -1,6 +1,6 @@
 //! Depth-to-mate (DTM) tablebases for pawnless endgames with up to 4 pieces.
 //!
-//! See docs/brain.md, "Endgames: learning to mate".
+//! See docs/loopnet.md, "Endgames: learning to mate".
 //!
 //! # Layout
 //!

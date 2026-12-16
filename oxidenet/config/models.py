@@ -21,7 +21,7 @@ class MlpConfig(Section):
 
 
 class LoopNetConfig(Section):
-    """The search-free transformer with looped move refinement (docs/brain.md, "Phase 2")."""
+    """The search-free transformer with looped move refinement (docs/loopnet.md, "Architecture")."""
 
     name: Literal["loopnet"] = option("loopnet", "network: loopnet, mlp or thinknet", size=True)
     dim: int = option(256, "token width", size=True, gt=0)
@@ -36,7 +36,7 @@ class LoopNetConfig(Section):
 
 
 class ThinkNetConfig(Section):
-    """A LoopNet prior and a reader of the lines played on the board (docs/brain.md, "ThinkNet")."""
+    """A LoopNet prior and a reader of the lines played on the board (docs/thinknet.md)."""
 
     name: Literal["thinknet"] = option("thinknet", "network: loopnet, mlp or thinknet", size=True)
     dim: int = option(256, "token width (of the LoopNet in a warm start)", size=True, gt=0)

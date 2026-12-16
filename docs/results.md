@@ -148,7 +148,7 @@ Val numbers are from `best.pt` (lowest validation loss), on at most 200 validati
 - **Learned**:
   - The looped block does almost nothing: one iteration adds 0.2 points over the prior alone,
     and further iterations converge to the same moves, even 8, beyond the trained maximum.
-    The "more thinking" of brain.md doesn't happen yet; the encoder does the work. So for
+    The "more thinking" of the design (loopnet.md) doesn't happen yet; the encoder does the work. So for
     play, `--iterations 1` gives the same strength for less time.
   - Far better at predicting moves than the MLP: top-1 58% vs 47%, top-5 94% vs 86%. It
     passed the MLP's final val loss after only 80k steps (12% of an epoch), though the
@@ -261,7 +261,7 @@ Lessons:
   the lookahead keep improving (the value target doesn't depend on the policy loss), but the policy
   falls to ~1%: the lookahead's moves are mostly ones pi gives low probability, so the clipped
   weights are small and the entropy bonus dominates.
-- Keep the 1-ply target (brain.md option (b)) for ThinkNet's policy; it is also free, since every
+- Keep the 1-ply target (thinknet.md, "Self-play basics") for ThinkNet's policy; it is also free, since every
   child is already evaluated.
 
 ## ThinkNet v1 in the endgame sandbox (step 2)
@@ -921,7 +921,7 @@ noise), and at 20: encoder-q +0.0074 [+0.0018, +0.0133] and +0.0088 [+0.0041, +0
   2. When the position is completely winning, nearly every move is good, so the policy
      has no reason to prefer progress towards mate over a move that repeats the position.
 
-  Response (see brain.md, "Endgames: learning to mate"): a repetition filter in the UCI,
+  Response (see loopnet.md, "Endgames: learning to mate"): a repetition filter in the UCI,
   tablebase-perfect mating games mixed into training (`endgame-gen`), and a moves-left head
   to pick the fastest mate. With the UCI filters every Elo-match win of every model is a mate,
   but LoopNet still draws about a third of its draws (9 of 24, 9 of 20, 7 of 27) from a lasting
@@ -943,4 +943,4 @@ noise), and at 20: encoder-q +0.0074 [+0.0018, +0.0133] and +0.0088 [+0.0041, +0
   prior does better (60% of its top slots are geometrically possible) because it is built from
   square pairs. An auxiliary loss pushing illegal logits down would be needed to teach legality.
 - The value head learns little from game results alone; better value targets (search,
-  brain.md Phase 2) are likely needed.
+  thinknet.md) are likely needed.

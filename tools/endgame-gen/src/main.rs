@@ -1,4 +1,4 @@
-//! Writes endgame training games to an `.oxg` file (docs/brain.md, "Endgames:
+//! Writes endgame training games to an `.oxg` file (docs/loopnet.md, "Endgames:
 //! learning to mate", fix 3).
 //!
 //! ```text

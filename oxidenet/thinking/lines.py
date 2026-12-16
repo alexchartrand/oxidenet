@@ -1,5 +1,4 @@
-"""ThinkNet's lines, played on the real board, and the thinker's decision (docs/brain.md, "ThinkNet: thinking
-on the board").
+"""ThinkNet's lines, played on the real board, and the thinker's decision (docs/thinknet.md).
 
 From each root, the K moves with the highest prior are played, then every line follows the prior's
 top move for D - 1 more plies (with `branch` B > 1, each root move's line splits on the defender's

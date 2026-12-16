@@ -1,4 +1,4 @@
-"""Checking that a sandbox ThinkNet thinks (docs/brain.md, "Checking that it thinks"): mate-in-n solved vs the
+"""Checking that a sandbox ThinkNet thinks (docs/thinknet.md, "Checking that it thinks"): mate-in-n solved vs the
 line depth D, with the memory as is, dropped ("none") or taken from another position ("shuffle").
 
     uv run oxidenet eval ablation runs/sandbox/<run>/gen-020.pt --depths 0,1,2,4,8

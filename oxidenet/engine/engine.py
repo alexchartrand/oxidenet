@@ -6,7 +6,7 @@ avoided, and, when the value head says the side to move is winning, so are moves
 position of the game. When winning, a network with a moves-left head plays, among the moves the policy rates
 at least MOVES_LEFT_MARGIN times its top move, the one it expects to mate soonest.
 
-A ThinkNet (docs/brain.md, "ThinkNet: thinking on the board") plays its lines on the board before every move
+A ThinkNet (docs/thinknet.md) plays its lines on the board before every move
 (`thinking.lines.think`): the move comes from the reader's final policy and its value from the reader's final
 value; the filters above apply to them as to any network.
 """

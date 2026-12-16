@@ -1,5 +1,4 @@
-"""ThinkNet v1: a policy / value network that reads lines played on the real board (docs/brain.md,
-"ThinkNet: thinking on the board").
+"""ThinkNet v1: a policy / value network that reads lines played on the real board (docs/thinknet.md).
 
     root position ── LoopNet (square transformer, `prior_iterations` looped) ──┬─ prior policy, prior value
                                                                               └─ root square + legal-move tokens

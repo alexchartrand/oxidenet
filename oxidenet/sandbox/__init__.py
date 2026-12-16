@@ -1,4 +1,4 @@
-"""The endgame sandbox (docs/brain.md, "ThinkNet: thinking on the board").
+"""The endgame sandbox (docs/thinknet.md).
 
 A tiny network learns to mate in KRK, KQK and KRRK from zero by self-play, with TD value targets and
 a 1-ply policy-improvement target, measured against the DTM tablebases after every generation (`train`).
